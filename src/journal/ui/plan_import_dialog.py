@@ -185,7 +185,7 @@ class PlanImportDialog(QDialog):
         header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(COL_TOPIC, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((COL_CHECK, 40), (COL_NUMBER, 50), (COL_SEMESTER, 80), (COL_TYPE, 160),
+        for column, width in ((COL_CHECK, 40), (COL_NUMBER, 50), (COL_SEMESTER, 80), (COL_TYPE, 210),
                               (COL_HOMEWORK, 180), (COL_NOTES, 150), (COL_DATE, 90)):
             table.setColumnWidth(column, width)
         warned = self._warned_rows()
