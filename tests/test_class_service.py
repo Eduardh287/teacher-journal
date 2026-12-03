@@ -87,7 +87,7 @@ def add_record_entry(session, student: Student, school_class_id: int):
     journal = Journal(class_id=school_class_id, subject=subject)
     session.add(journal)
     session.flush()
-    lesson = Lesson(journal=journal, lesson_date=date(2026, 9, 1), semester=1)
+    lesson = Lesson(journal=journal, lesson_date=date(2026, 9, 1), position=1, semester=1)
     session.add(lesson)
     session.flush()
     session.add(LessonEntry(lesson=lesson, student=student, grade=10))
