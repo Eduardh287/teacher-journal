@@ -21,6 +21,24 @@ GridColumnKind = Literal["lesson", "thematic", "notebook", "semester", "annual"]
 MAX_TOPIC = 255
 MAX_COMMENT = 500
 MAX_HOMEWORK = 500
+MAX_NOTES = 500
+
+
+class _Auto:
+    """Тип сентинела AUTO: «поставити урок на місце за датою» (create_lesson, insert_after)."""
+
+    _instance: "_Auto | None" = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "AUTO"
+
+
+AUTO = _Auto()
 
 
 class JournalError(Exception):
@@ -89,13 +107,14 @@ class JournalCandidate:
 @dataclass(frozen=True)
 class LessonInfo:
     id: int
-    lesson_date: date
+    lesson_date: date | None  # None — урок без дати (етап 10)
     semester: int
     lesson_type: LessonTypeCode
     topic: str | None
     entry_count: int
     homework: str | None
-    number: int  # наскрізний номер уроку за навчальний рік (1-based; лише уроки з датою)
+    number: int  # наскрізний номер уроку за навчальний рік (1-based): місце в порядку (семестр, position)
+    notes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,7 +135,7 @@ class ExtraColumnInfo:
     id: int
     kind: ExtraColumnKind
     semester: int
-    after_date: date
+    after_date: date | None  # None — якір без дати
     ordinal: int  # порядковий номер цього виду в семестрі (1, 2, …)
     grade_count: int  # кількість збережених оцінок у extra_grades
 
@@ -208,17 +227,43 @@ class JournalApi(Protocol):
         lesson_type: LessonTypeCode = "regular",
         topic: str | None = None,
         homework: str | None = None,
-    ) -> LessonInfo: ...
+        notes: str | None = None,
+        semester: int | None = None,
+        insert_after: "int | None | _Auto" = AUTO,
+    ) -> LessonInfo:
+        """lesson_date=None — урок без дати (тоді semester обов'язковий). insert_after: AUTO — за датою
+        (без дати — в кінець семестру), None — на початок семестру, int — після цього уроку."""
+        ...
 
     def update_lesson(
         self,
         teacher_id: int,
         lesson_id: int,
-        lesson_date: date,
+        lesson_date: date | None,
         lesson_type: LessonTypeCode,
         topic: str | None,
         homework: str | None = None,
-    ) -> LessonInfo: ...
+        notes: str | None = None,
+        semester: int | None = None,
+        reposition: bool = False,
+    ) -> LessonInfo:
+        """Зміна дати урок не переміщує (порядок — за номером); reposition=True ставить його на місце за датою."""
+        ...
+
+    def date_order_warning(
+        self,
+        teacher_id: int,
+        journal_id: int,
+        lesson_date: date | None,
+        lesson_id: int | None = None,
+        insert_after: "int | None | _Auto" = AUTO,
+    ) -> str | None:
+        """Текст попередження, якщо урок з цією датою стоятиме поза порядком дат; інакше None."""
+        ...
+
+    def next_undated_lesson(self, teacher_id: int, journal_id: int, semester: int) -> LessonInfo | None:
+        """Перший (за порядком) урок семестру без дати."""
+        ...
 
     def set_homework(self, teacher_id: int, lesson_id: int, homework: str | None) -> LessonInfo:
         """Швидке редагування д/з з панелі уроків (trim; порожнє → None; > 500 → помилка)."""

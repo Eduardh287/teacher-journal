@@ -7,6 +7,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
+    Integer,
     SmallInteger,
     String,
     Text,
@@ -71,7 +72,7 @@ class Journal(TimestampMixin, Base):
     # не повинна ні видаляти дітей, ні обнуляти зовнішні ключі (passive_deletes="all").
     lessons: Mapped[list["Lesson"]] = relationship(
         back_populates="journal",
-        order_by="(Lesson.lesson_date, Lesson.id)",
+        order_by="(Lesson.semester, Lesson.position)",
         cascade="save-update, merge",
         passive_deletes="all",
     )
@@ -89,15 +90,21 @@ class Lesson(TimestampMixin, Base):
     __tablename__ = "lessons"
     __table_args__ = (
         CheckConstraint("semester IN (1, 2)", name="semester"),
-        Index("ix_lessons_journal_semester_date", "journal_id", "semester", "lesson_date"),
+        Index("ix_lessons_journal_semester_position", "journal_id", "semester", "position"),
+        # Зсув позицій усередині однієї транзакції не повинен порушувати унікальність.
+        UniqueConstraint("journal_id", "position", deferrable=True, initially="DEFERRED"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     journal_id: Mapped[int] = mapped_column(ForeignKey("journals.id", ondelete="RESTRICT"))
-    lesson_date: Mapped[date] = mapped_column(Date)
+    lesson_date: Mapped[date | None] = mapped_column(Date)  # NULL — урок без дати (етап 10)
+    # Порядковий номер у журналі (за навчальний рік): за ним, а не за датою, впорядковані уроки.
+    # Між номерами можуть бути пропуски (видалені уроки); показаний номер — це місце в порядку.
+    position: Mapped[int] = mapped_column(Integer)
     semester: Mapped[int] = mapped_column(SmallInteger)
     topic: Mapped[str | None] = mapped_column(String(255))
     homework: Mapped[str | None] = mapped_column(Text)  # домашнє завдання (до 500 символів, перевіряє сервіс)
+    notes: Mapped[str | None] = mapped_column(Text)  # примітки (до 500 символів, перевіряє сервіс)
     lesson_type: Mapped[LessonType] = mapped_column(
         _text_enum(LessonType, "lesson_type"), default=LessonType.REGULAR, server_default="regular"
     )
@@ -162,7 +169,7 @@ class ExtraColumn(TimestampMixin, Base):
     after_lesson_id — урок-якір: стовпчик стоїть одразу після нього (і після всіх стовпчиків, доданих
     до нього раніше), а уроки, створені пізніше навіть того самого дня, — після стовпчика. Якщо якоря
     немає (NULL: урок-якір видалено першим у журналі або дані до міграції), стовпчик стоїть на
-    дату after_date ПЕРЕД усіма уроками цієї дати. after_date — дата якоря (семестр, межі семестрів).
+    початку свого семестру. after_date — дата якоря (може бути NULL; межі семестрів).
     Один стовпчик виду після одного уроку.
     """
 
@@ -181,7 +188,7 @@ class ExtraColumn(TimestampMixin, Base):
     journal_id: Mapped[int] = mapped_column(ForeignKey("journals.id", ondelete="RESTRICT"))
     kind: Mapped[ExtraColumnKind] = mapped_column(_text_enum(ExtraColumnKind, "extra_column_kind"))
     semester: Mapped[int] = mapped_column(SmallInteger)
-    after_date: Mapped[date] = mapped_column(Date)
+    after_date: Mapped[date | None] = mapped_column(Date)  # NULL — якір без дати
     after_lesson_id: Mapped[int | None] = mapped_column(
         ForeignKey("lessons.id", ondelete="SET NULL"), index=True
     )

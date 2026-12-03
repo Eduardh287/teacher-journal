@@ -151,6 +151,22 @@ def confirm(parent: QWidget | None, text: str, accept_text: str) -> bool:
     return box.clickedButton() is accept
 
 
+def ask_choice(parent: QWidget | None, text: str, options: Sequence[str], *, default: int = 0) -> int:
+    """Запитання з кількома кнопками. Повертає індекс натиснутої; Esc / закриття вікна — остання кнопка
+    (за домовленістю це «Ні» чи «Скасувати»)."""
+    box = QMessageBox(QMessageBox.Icon.Question, "Підтвердження", text, parent=parent)
+    last = len(options) - 1
+    buttons = [
+        box.addButton(name, QMessageBox.ButtonRole.RejectRole if i == last else QMessageBox.ButtonRole.AcceptRole)
+        for i, name in enumerate(options)
+    ]
+    box.setDefaultButton(buttons[default])
+    box.setEscapeButton(buttons[last])
+    box.exec()
+    clicked = box.clickedButton()
+    return buttons.index(clicked) if clicked in buttons else last
+
+
 class FormDialog(QDialog):
     """Основа діалогів-форм: заголовок, `body` з полями 32/28, рядок помилки й безпечний виклик сервісу.
 

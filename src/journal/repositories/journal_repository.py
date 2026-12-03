@@ -36,7 +36,7 @@ class JournalRepository:
             self.session.scalars(
                 select(Lesson)
                 .where(Lesson.journal_id.in_(journal_ids))
-                .order_by(Lesson.lesson_date, Lesson.id)
+                .order_by(Lesson.journal_id, Lesson.semester, Lesson.position)
             )
         )
 
@@ -158,10 +158,12 @@ class JournalRepository:
     # --- стовпчики без дати, підсумкові оцінки (етап 6) ---
 
     def all_lessons(self, journal_id: int) -> list[Lesson]:
-        """Усі уроки журналу за (дата, id) — основа наскрізної нумерації й обчислень."""
+        """Усі уроки журналу за (семестр, номер у журналі) — основа наскрізної нумерації й обчислень."""
         return list(
             self.session.scalars(
-                select(Lesson).where(Lesson.journal_id == journal_id).order_by(Lesson.lesson_date, Lesson.id)
+                select(Lesson)
+                .where(Lesson.journal_id == journal_id)
+                .order_by(Lesson.semester, Lesson.position)
             )
         )
 

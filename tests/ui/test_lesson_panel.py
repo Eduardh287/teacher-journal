@@ -409,7 +409,7 @@ def test_separator_rows_between_lessons(qtbot):
     ]
     # лише дійсні уроки мають номер: роздільники не збивають нумерацію
     assert [texts[i][0] for i in (0, 1, 4)] == ["1", "2", "3"]
-    assert panel.table.columnSpan(2, 0) == 4
+    assert panel.table.columnSpan(2, 0) == 5
     assert panel.table.item(2, 1).text() == "" and panel.table.item(3, 1).text() == ""
 
 

@@ -1,6 +1,6 @@
-"""Панель «Проведені уроки»: №, дата, тема й домашнє завдання поруч із таблицею журналу.
+"""Панель «Проведені уроки»: №, дата, тема, домашнє завдання й примітки поруч із таблицею журналу.
 
-№ — наскрізний номер уроку за навчальний рік (LessonInfo.number). Між уроками стоять приглушені
+№ — наскрізний номер уроку за навчальний рік (LessonInfo.number); урок без дати має «—» замість дати. Між уроками стоять приглушені
 рядки-роздільники «Тематична» / «Зошит» (без № і дати). Єдине, що панель редагує сама, — «Д/з»
 (поле на місці за подвійним кліком); решту вона просить сторінку сигналами.
 Усі кольори беруться з journal.ui.theme (theme.color) у момент наповнення.
@@ -28,9 +28,13 @@ from journal.ui import theme
 
 NUMBER_WIDTH = 36
 DATE_WIDTH = 56
-HOMEWORK_WIDTH = 110
+HOMEWORK_WIDTH = 90
+NOTES_WIDTH = 90
 TOPIC_COL = 2
 HOMEWORK_COL = 3
+NOTES_COL = 4
+COLUMN_COUNT = 5
+NO_DATE_TEXT = "—"
 NO_TOPIC_TEXT = "тема не вказана"
 HOMEWORK_HINT = "Подвійний клік — змінити домашнє завдання"
 TEXT_PADDING = 4  # відступ усередині клітинки (як у QSS панелі)
@@ -76,7 +80,7 @@ class _TintDelegate(QStyledItemDelegate):
         brush = index.data(Qt.ItemDataRole.BackgroundRole)
         if brush is not None and not option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, brush)
-        if index.column() == HOMEWORK_COL:
+        if index.column() in (HOMEWORK_COL, NOTES_COL):
             opt = QStyleOptionViewItem(option)
             self.initStyleOption(opt, index)
             opt.features &= ~QStyleOptionViewItem.ViewItemFeature.WrapText
@@ -92,8 +96,8 @@ class _TintDelegate(QStyledItemDelegate):
         """Висота за реальною шириною стовпця (з запасом на відступи), щоб текст не обрізався трьома крапками."""
         hint = super().sizeHint(option, index)
         line = option.fontMetrics.height() + 2 * TEXT_PADDING + 4
-        if index.data(_SEPARATOR_ROLE) or index.column() == HOMEWORK_COL:
-            hint.setHeight(line)  # роздільник і «Д/з» — завжди в один рядок
+        if index.data(_SEPARATOR_ROLE) or index.column() in (HOMEWORK_COL, NOTES_COL):
+            hint.setHeight(line)  # роздільник, «Д/з» і примітки — завжди в один рядок
             return hint
         if index.column() != TOPIC_COL:
             return hint
@@ -156,10 +160,10 @@ class LessonPanel(QWidget):
         self.title.setFont(font)
         layout.addWidget(self.title)
 
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, COLUMN_COUNT)
         self.table.setObjectName("LessonTable")
-        self.table.setHorizontalHeaderLabels(["№", "Дата", "Тема", "Д/з"])
-        for column in (TOPIC_COL, HOMEWORK_COL):
+        self.table.setHorizontalHeaderLabels(["№", "Дата", "Тема", "Д/з", "Примітки"])
+        for column in (TOPIC_COL, HOMEWORK_COL, NOTES_COL):
             self.table.horizontalHeaderItem(column).setTextAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )
@@ -169,10 +173,12 @@ class LessonPanel(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(TOPIC_COL, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(HOMEWORK_COL, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(NOTES_COL, QHeaderView.ResizeMode.Interactive)
         header.setHighlightSections(False)
         self.table.setColumnWidth(0, NUMBER_WIDTH)
         self.table.setColumnWidth(1, DATE_WIDTH)
         self.table.setColumnWidth(HOMEWORK_COL, HOMEWORK_WIDTH)
+        self.table.setColumnWidth(NOTES_COL, NOTES_WIDTH)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -232,12 +238,16 @@ class LessonPanel(QWidget):
         text = lesson_row_text(lesson)
         placeholder = lesson.lesson_type == "regular" and not lesson.topic
         homework = lesson.homework or ""
+        notes = lesson.notes or ""
+        dated = lesson.lesson_date is not None
         items = (
             QTableWidgetItem(str(number)),
-            QTableWidgetItem(f"{lesson.lesson_date:%d.%m}"),
+            QTableWidgetItem(f"{lesson.lesson_date:%d.%m}" if dated else NO_DATE_TEXT),
             QTableWidgetItem(NO_TOPIC_TEXT if placeholder else text),
             QTableWidgetItem(homework),
+            QTableWidgetItem(notes),
         )
+        when = f"{lesson.lesson_date:%d.%m.%Y}" if dated else "без дати"
         tint = theme.LESSON_TINT.get(lesson.lesson_type)
         for column, item in enumerate(items):
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
@@ -245,9 +255,11 @@ class LessonPanel(QWidget):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             if tint:
                 item.setBackground(QColor(theme.color(tint)))
-            tip = f"Урок № {number} · {lesson.lesson_date:%d.%m.%Y}\n{NO_TOPIC_TEXT if placeholder else text}"
+            tip = f"Урок № {number} · {when}\n{NO_TOPIC_TEXT if placeholder else text}"
             if column == HOMEWORK_COL:
                 tip = f"Д/з: {homework}" if homework else HOMEWORK_HINT
+            elif column == NOTES_COL and notes:
+                tip = f"Примітки: {notes}"
             item.setToolTip(tip)
             self.table.setItem(row, column, item)
         if placeholder:
@@ -260,7 +272,7 @@ class LessonPanel(QWidget):
         name = EXTRA_COLUMN_TYPES[column.kind][0]
         tint = theme.COLUMN_TINT.get(column.kind)
         tip = f"{name} {column.ordinal}\nПравий клік — перемістити або видалити"
-        for index in range(4):
+        for index in range(COLUMN_COUNT):
             item = QTableWidgetItem(name if index == 0 else "")
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)  # без виділення й без № та дати
             item.setData(_SEPARATOR_ROLE, True)
@@ -269,7 +281,7 @@ class LessonPanel(QWidget):
             if tint:
                 item.setBackground(QColor(theme.color(tint)))
             self.table.setItem(row, index, item)
-        self.table.setSpan(row, 0, 1, 4)
+        self.table.setSpan(row, 0, 1, COLUMN_COUNT)
 
     def _fit_rows(self) -> None:
         """Висота рядків за перенесеним текстом (залежить від ширини стовпця «Тема»)."""

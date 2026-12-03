@@ -18,7 +18,8 @@ from journal.models import (
 
 
 def make_lesson(session, tc, semester=1, d=date(2026, 9, 1)):
-    lesson = Lesson(journal=tc.journal, lesson_date=d, semester=semester, topic="Тема")
+    position = session.scalar(select(func.count()).select_from(Lesson).where(Lesson.journal_id == tc.journal.id)) + 1
+    lesson = Lesson(journal=tc.journal, lesson_date=d, position=position, semester=semester, topic="Тема")
     session.add(lesson)
     session.flush()
     return lesson
@@ -76,7 +77,7 @@ def test_lesson_semester_3_rejected(session, teacher_class):
     with pytest.raises(IntegrityError):
         with session.begin_nested():
             session.add(
-                Lesson(journal=teacher_class.journal, lesson_date=date(2026, 9, 2), semester=3)
+                Lesson(journal=teacher_class.journal, lesson_date=date(2026, 9, 2), position=1, semester=3)
             )
             session.flush()
 
@@ -163,14 +164,15 @@ def test_delete_lesson_cascades_to_entries(session, teacher_class):
     assert count == 0
 
 
-def test_lessons_ordered_by_date_then_id(session, teacher_class):
-    """Journal.lessons віддає уроки за датою, а за однакової дати — за id."""
+def test_lessons_ordered_by_semester_then_position(session, teacher_class):
+    """Journal.lessons віддає уроки за (семестр, номер у журналі), а не за датою (етап 10)."""
     late = make_lesson(session, teacher_class, d=date(2026, 9, 10))
     early = make_lesson(session, teacher_class, d=date(2026, 9, 2))
-    same = make_lesson(session, teacher_class, d=date(2026, 9, 10))
+    second_semester = make_lesson(session, teacher_class, semester=2, d=date(2027, 2, 1))
+    first_semester = make_lesson(session, teacher_class, d=None)
     session.expire_all()
     ids = [lesson.id for lesson in session.get(Journal, teacher_class.journal.id).lessons]
-    assert ids == [early.id, late.id, same.id]
+    assert ids == [late.id, early.id, first_semester.id, second_semester.id]
 
 
 def test_delete_teacher_cascades_to_classes(session, teacher_class):

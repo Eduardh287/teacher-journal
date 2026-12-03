@@ -70,10 +70,11 @@ class ExportRow:
 @dataclass(frozen=True)
 class ExportLesson:
     number: int
-    lesson_date: date
+    lesson_date: date | None  # None — урок без дати
     type_name: str
     topic: str
     homework: str
+    notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -159,8 +160,12 @@ def build_export_table(
     date_to: date,
     *,
     today: date | None = None,
+    include_undated: bool = False,
 ) -> ExportTable:
-    """Таблиця для експорту за період [date_from, date_to] (включно). Порожній період → ExportError."""
+    """Таблиця для експорту за період [date_from, date_to] (включно). Порожній період → ExportError.
+
+    include_undated: уроки (і стовпчики) без дати потрапляють у файл лише з цим прапорцем — якщо діапазон
+    дат їхнього семестру перетинається з обраним періодом; дата в таких стовпцях порожня."""
     if date_from > date_to:
         raise ExportError(BAD_RANGE_TEXT)
     today = today or date.today()
@@ -170,6 +175,12 @@ def build_export_table(
     def in_range(day: date) -> bool:
         return date_from <= day <= date_to
 
+    def undated_kept(semester: int) -> bool:
+        if not include_undated:
+            return False
+        first, last = semester_range(info, semester)
+        return first <= date_to and date_from <= last
+
     # Вибір стовпців у порядку екрана: спершу I семестр, потім II.
     chosen: list[tuple[GridData, GridColumn]] = []
     for semester in (1, 2):
@@ -178,9 +189,11 @@ def build_export_table(
         extras = {x.id: x for x in grid.extra_columns}
         for column in grid.columns:
             if column.kind == "lesson":
-                keep = in_range(lessons[column.id].lesson_date)
+                day = lessons[column.id].lesson_date
+                keep = in_range(day) if day is not None else undated_kept(semester)
             elif column.kind in ("thematic", "notebook"):
-                keep = in_range(extras[column.id].after_date)
+                day = extras[column.id].after_date
+                keep = in_range(day) if day is not None else undated_kept(semester)
             elif column.kind == "semester":
                 keep = in_range(_semester_last_day(info, semester))
             else:  # annual — після останнього дня II семестру
@@ -196,7 +209,7 @@ def build_export_table(
             lesson = next(x for x in grid.lessons if x.id == column.id)
             abbr = LESSON_TYPES[lesson.lesson_type][1]
             columns.append(
-                ExportColumn("lesson", _lesson_header(lesson, abbr), f"{lesson.lesson_date:%d.%m}", lesson.lesson_type)
+                ExportColumn("lesson", _lesson_header(lesson, abbr), f"{lesson.lesson_date:%d.%m}" if lesson.lesson_date else "", lesson.lesson_type)
             )
         elif column.kind in ("thematic", "notebook"):
             extra = next(x for x in grid.extra_columns if x.id == column.id)
@@ -240,13 +253,14 @@ def build_export_table(
 
     lessons = [
         ExportLesson(
-            x.number, x.lesson_date, LESSON_TYPES[x.lesson_type][0], x.topic or "", x.homework or ""
+            x.number, x.lesson_date, LESSON_TYPES[x.lesson_type][0], x.topic or "", x.homework or "",
+            x.notes or "",
         )
         for grid in grids.values()
         for x in grid.lessons
-        if in_range(x.lesson_date)
+        if (in_range(x.lesson_date) if x.lesson_date is not None else undated_kept(x.semester))
     ]
-    lessons.sort(key=lambda x: (x.lesson_date, x.number))
+    lessons.sort(key=lambda x: x.number)
 
     return ExportTable(
         title=f"{info.subject_name}, {info.class_name} — {date_from:%d.%m.%Y}–{date_to:%d.%m.%Y}",

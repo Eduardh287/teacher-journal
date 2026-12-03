@@ -72,7 +72,7 @@ def test_reversed_range_is_rejected(dialog):
 def stubs(monkeypatch, tmp_path):
     """Підміна всіх вікон: нічого не показується, файл — лише в tmp_path."""
     calls = {"saved": [], "failure": [], "notice": []}
-    state = {"period": (date(2025, 9, 1), date(2025, 12, 31)), "path": tmp_path / "out.xlsx"}
+    state = {"period": (date(2025, 9, 1), date(2025, 12, 31), False), "path": tmp_path / "out.xlsx"}
     monkeypatch.setattr(export_dialog, "ask_period", lambda parent, info: state["period"])
     monkeypatch.setattr(export_dialog, "choose_save_path", lambda parent, name: calls.setdefault("name", name) and state["path"])
     monkeypatch.setattr(export_dialog, "show_saved", lambda parent, path: calls["saved"].append(path))
@@ -105,7 +105,7 @@ def test_cancel_in_save_dialog_does_nothing(page, stubs, monkeypatch, tmp_path):
 
 
 def test_empty_period_shows_friendly_message(page, stubs, tmp_path):
-    stubs["state"]["period"] = (date(2025, 11, 1), date(2025, 11, 30))
+    stubs["state"]["period"] = (date(2025, 11, 1), date(2025, 11, 30), False)
     page.export_btn.click()
     assert stubs["notice"] == [EMPTY_PERIOD_TEXT] and not stubs["saved"]
     assert not (tmp_path / "out.xlsx").exists()

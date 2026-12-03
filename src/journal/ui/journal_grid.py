@@ -40,6 +40,7 @@ from journal.services.journal_types import (
 )
 from journal.ui import theme
 from journal.ui.journal_dialogs import CommentDialog
+from journal.ui.widgets import ask_choice
 from journal.ui.row_color_menu import build_color_menu
 
 GRADE_CHAIN_MS = 500  # скільки чекаємо другу цифру після «1» (10/11/12)
@@ -55,6 +56,9 @@ ComputedRole = Qt.ItemDataRole.UserRole + 5  # ComputedCell клітинки (а
 ColumnRole = Qt.ItemDataRole.UserRole + 6    # GridColumn заголовка стовпця
 ExtraRole = Qt.ItemDataRole.UserRole + 7     # ExtraColumnInfo заголовка (для «Тем»/«Зош») або None
 
+NO_DATE_TEXT = "—"
+UNDATED_YES = "Так"
+UNDATED_NO = "Ні"
 EMPTY_CELL = CellInfo("present", None, None)
 
 # Клавіші позначок за event.text() (латиниця — для розкладки без українських літер)
@@ -106,10 +110,15 @@ def computed_tooltip(kind: str, cell: ComputedCell | None) -> str | None:
     )
 
 
+def lesson_day_text(lesson: LessonInfo) -> str:
+    """Дата уроку для заголовка стовпця: «12.11» або «—», якщо дати ще немає."""
+    return f"{lesson.lesson_date:%d.%m}" if lesson.lesson_date else NO_DATE_TEXT
+
+
 def header_text(lesson: LessonInfo) -> str:
-    """Текст заголовка стовпця: «12.11» і, для не звичайних уроків, абревіатура другим рядком."""
+    """Текст заголовка стовпця: «12.11» («—» для уроку без дати) і, для не звичайних уроків, абревіатура другим рядком."""
     abbr = LESSON_TYPES[lesson.lesson_type][1]
-    day = f"{lesson.lesson_date:%d.%m}"
+    day = lesson_day_text(lesson)
     return f"{day}\n{abbr}" if abbr else day
 
 
@@ -274,7 +283,8 @@ class JournalGridModel(QAbstractTableModel):
                 return lesson
             if role == Qt.ItemDataRole.ToolTipRole:
                 name = LESSON_TYPES[lesson.lesson_type][0]
-                text = f"Урок № {lesson.number} · {lesson.lesson_date:%d.%m.%Y} · {name}"
+                when = f"{lesson.lesson_date:%d.%m.%Y}" if lesson.lesson_date else "без дати"
+                text = f"Урок № {lesson.number} · {when} · {name}"
                 text = f"{text}\n{lesson.topic}" if lesson.topic else text
                 return f"{text}\nДомашнє завдання: {lesson.homework}" if lesson.homework else text
             return None
@@ -369,7 +379,7 @@ class JournalHeaderView(QHeaderView):
             _set_font(painter, 9, True, "text")
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, FINAL_COLUMN_TITLES[kind][1])
         elif lesson:
-            _draw_two_lines(painter, rect, f"{lesson.lesson_date:%d.%m}", LESSON_TYPES[lesson.lesson_type][1])
+            _draw_two_lines(painter, rect, lesson_day_text(lesson), LESSON_TYPES[lesson.lesson_type][1])
         painter.restore()
 
 
@@ -496,6 +506,7 @@ class JournalGridView(QTableView):
         super().__init__(parent)
         self.saver: SaveCell | None = None
         self.override_saver: SaveOverride | None = None
+        self._undated_confirmed: set[int] = set()  # уроки без дати, на які викладачка вже погодилась
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.flush_pending)
@@ -570,9 +581,21 @@ class JournalGridView(QTableView):
         if lesson is None:
             return
         lesson_id = lesson.id
+        if lesson.lesson_date is None and not self._allow_undated_entry(lesson, CellInfo(attendance, grade, comment)):
+            return
         ok, result = self.saver(student_id, lesson_id, attendance, grade, comment)
         if ok:
             self.grid_model.apply_cell(row, column, result)
+
+    def _allow_undated_entry(self, lesson: LessonInfo, new: CellInfo) -> bool:
+        """Урок без дати: перша позначка чи «н» потребує згоди («один раз на урок» — лише до закриття застосунку)."""
+        if new == EMPTY_CELL or lesson.id in self._undated_confirmed:
+            return True  # очищення клітинки чи вже підтверджений урок
+        text = f"Урок № {lesson.number} ще без дати. Поставити все одно?"
+        if ask_choice(self, text, [UNDATED_YES, UNDATED_NO], default=1) != 0:
+            return False
+        self._undated_confirmed.add(lesson.id)
+        return True
 
     def _save_override(self, row: int, column: int, grade: int | None, na: bool = False) -> None:
         """Ручна оцінка / н/а / очищення в обчислюваній клітинці (або оцінка «Зошита»)."""

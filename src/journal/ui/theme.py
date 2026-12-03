@@ -181,6 +181,15 @@ QCheckBox::indicator:checked { background: $accent; border: 1px solid $accent; }
 QCheckBox::indicator:disabled { border: 1px dashed $border; background: $bg; }
 QCheckBox:disabled { color: $disabled; }
 
+/* Перемикач (радіокнопка) */
+QRadioButton { spacing: 8px; }
+QRadioButton::indicator {
+    width: 14px; height: 14px; border-radius: 8px;
+    border: 1px solid $control_border; background: $input_bg;
+}
+QRadioButton::indicator:checked { border: 5px solid $accent; background: $input_bg; }
+QRadioButton:disabled { color: $disabled; }
+
 /* Контекстні меню */
 QMenu { background: $surface; color: $text; border: 1px solid $border; padding: 4px; }
 QMenu::item { padding: 6px 24px; border-radius: 6px; }

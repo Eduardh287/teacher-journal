@@ -13,12 +13,11 @@ from journal.services.journal_service import (
     _check_grade,
     _clean,
     _clean_homework,
+    _clean_notes,
     _clean_topic,
-    _column_key,
-    _lesson_key,
-    _numbers,
 )
 from journal.services.journal_types import (
+    AUTO,
     MAX_COMMENT,
     AttendanceCode,
     CellInfo,
@@ -40,15 +39,6 @@ from journal.services.journal_types import (
     semester_for_date,
 )
 from journal.services.semesters import DEFAULT_BOUNDARIES, SemesterBoundaries
-
-
-def _lesson_obj(row: dict) -> SimpleNamespace:
-    """Рядок уроку фейка у вигляді, який розуміють функції порядку сервісу."""
-    return SimpleNamespace(id=row["id"], lesson_date=row["date"])
-
-
-def _column_obj(column: dict) -> SimpleNamespace:
-    return SimpleNamespace(id=column["id"], after_lesson_id=column["after"], after_date=column["date"])
 
 
 def _override(pair: tuple[int | None, bool] | None) -> SimpleNamespace | None:
@@ -87,6 +77,7 @@ class FakeJournalService:
         self.lessons: list[dict] = []
         self.cells: dict[tuple[int, int], CellInfo] = {}
         self.calls: list[tuple] = []
+        self.calls_detail: list[dict] = []  # повні аргументи create/update_lesson для перевірок UI
         self.fail_next: JournalError | None = None
         self._next_lesson_id = 1
         # {"id", "kind", "date", "after": id уроку-якоря | None, "grades": {student_id: (grade|None, na)}}
@@ -105,12 +96,59 @@ class FakeJournalService:
     def calls_of(self, name: str) -> list[tuple]:
         return [c for c in self.calls if c[0] == name]
 
-    def add_lesson(self, lesson_date: date, lesson_type: LessonTypeCode = "regular", topic: str | None = None) -> int:
-        """Додає урок напряму (без запису в calls) і повертає його id."""
+    def add_lesson(
+        self,
+        lesson_date: date | None,
+        lesson_type: LessonTypeCode = "regular",
+        topic: str | None = None,
+        *,
+        semester: int | None = None,
+        insert_after=AUTO,
+        notes: str | None = None,
+    ) -> int:
+        """Додає урок напряму (без запису в calls) і повертає його id.
+
+        `self.lessons` завжди в порядку журналу: (семестр, номер) = (семестр, місце в списку).
+        Місце — як у сервісі: AUTO — за датою (без дати — в кінець семестру), None — початок, int — після уроку."""
+        if lesson_date is not None:
+            semester = self._semester_of(lesson_date)
+        elif semester is None:
+            raise JournalError("Оберіть семестр")
         lesson_id = self._next_lesson_id
         self._next_lesson_id += 1
-        self.lessons.append({"id": lesson_id, "date": lesson_date, "type": lesson_type, "topic": topic})
+        row = {
+            "id": lesson_id, "date": lesson_date, "semester": semester, "type": lesson_type,
+            "topic": topic, "notes": notes,
+        }
+        self._place(row, insert_after)
         return lesson_id
+
+    def _place(self, row: dict, insert_after) -> None:
+        """Ставить рядок у `self.lessons` на місце за правилами сервісу (рядок уже вилучено зі списку)."""
+        semester, day = row["semester"], row["date"]
+        in_semester = [x for x in self.lessons if x["semester"] == semester]
+        if insert_after is AUTO:
+            if day is None:
+                anchor = in_semester[-1] if in_semester else None
+            else:
+                earlier = [x for x in in_semester if x["date"] is not None and x["date"] <= day]
+                anchor = earlier[-1] if earlier else None
+        elif insert_after is None:
+            anchor = None
+        else:
+            anchor = next((x for x in in_semester if x["id"] == insert_after), None)
+            if anchor is None:
+                raise JournalError("Урок для вставки не знайдено в цьому семестрі")
+        if anchor is not None:
+            index = self._index(anchor) + 1
+        elif in_semester:
+            index = self._index(in_semester[0])
+        else:
+            index = len([x for x in self.lessons if x["semester"] < semester])
+        self.lessons.insert(index, row)
+
+    def _index(self, row: dict) -> int:
+        return next(i for i, x in enumerate(self.lessons) if x is row)
 
     def put_cell(self, student_id: int, lesson_id: int, attendance="present", grade=None, comment=None) -> None:
         self.cells[(student_id, lesson_id)] = CellInfo(attendance, grade, comment)
@@ -121,7 +159,7 @@ class FakeJournalService:
         self._next_column_id += 1
         self.columns.append(
             {"id": column_id, "kind": kind, "date": self._lesson(after_lesson_id)["date"],
-             "after": after_lesson_id, "grades": {}}
+             "semester": self._lesson(after_lesson_id)["semester"], "after": after_lesson_id, "grades": {}}
         )
         return column_id
 
@@ -142,16 +180,17 @@ class FakeJournalService:
         return semester_for_date(d, self.journal.boundaries)
 
     def _col_key(self, column: dict) -> tuple:
-        by_id = {row["id"]: _lesson_obj(row) for row in self.lessons}
-        return _column_key(_column_obj(column), by_id)
+        anchor = next((x for x in self.lessons if x["id"] == column["after"]), None)
+        if anchor is not None:
+            return (anchor["semester"], self._index(anchor), 1, column["id"])
+        return (column["semester"], -1, 1, column["id"])  # без якоря — початок семестру
 
-    @staticmethod
-    def _lesson_key(row: dict) -> tuple:
-        return _lesson_key(_lesson_obj(row))
+    def _lesson_key(self, row: dict) -> tuple:
+        return (row["semester"], self._index(row), 0, 0)
 
     def _extra_infos(self, semester: int) -> list[ExtraColumnInfo]:
         cols = sorted(
-            (c for c in self.columns if self._semester_of(c["date"]) == semester), key=self._col_key
+            (c for c in self.columns if c["semester"] == semester), key=self._col_key
         )
         counts: dict[str, int] = {}
         result = []
@@ -171,8 +210,8 @@ class FakeJournalService:
 
     def _compute_semester(self, student_id: int, semester: int):
         thematics = [c for c in self.columns
-                     if c["kind"] == "thematic" and self._semester_of(c["date"]) == semester]
-        lessons = [r for r in self.lessons if self._semester_of(r["date"]) == semester]
+                     if c["kind"] == "thematic" and c["semester"] == semester]
+        lessons = [r for r in self.lessons if r["semester"] == semester]
         sequence = sorted(
             [(self._lesson_key(r), r, None) for r in lessons] + [(self._col_key(c), None, c) for c in thematics],
             key=lambda item: item[0],
@@ -217,10 +256,10 @@ class FakeJournalService:
 
     def _info(self, row: dict) -> LessonInfo:
         count = sum(1 for (_, lid) in self.cells if lid == row["id"])
-        semester = semester_for_date(row["date"], self.journal.boundaries)
-        number = _numbers([_lesson_obj(r) for r in self.lessons])[row["id"]]
+        number = self._index(row) + 1
         return LessonInfo(
-            row["id"], row["date"], semester, row["type"], row["topic"], count, row.get("homework"), number,
+            row["id"], row["date"], row["semester"], row["type"], row["topic"], count, row.get("homework"),
+            number, row.get("notes"),
         )
 
     def _lesson(self, lesson_id: int) -> dict:
@@ -283,7 +322,7 @@ class FakeJournalService:
                     self.journal.subject_name, row["date"],
                 )
                 for row in self.lessons
-                if not boundaries.contains(self.journal.school_year, row["date"])
+                if row["date"] is not None and not boundaries.contains(self.journal.school_year, row["date"])
             ),
             key=lambda c: c.lesson_date,
         )
@@ -299,13 +338,12 @@ class FakeJournalService:
             raise JournalError("Семестр має бути 1 або 2")
         if all(j.id != journal_id for j in self.journals):
             raise JournalNotFound("Журнал не знайдено")
-        lessons = sorted((self._info(r) for r in self.lessons), key=lambda i: (i.lesson_date, i.id))
-        lessons = [info for info in lessons if info.semester == semester]
+        lessons = [self._info(r) for r in self.lessons if r["semester"] == semester]
         ids = {info.id for info in lessons}
         cells = {k: v for k, v in self.cells.items() if k[1] in ids}
         info = replace(self.journal, lesson_count=len(self.lessons))
         extras = self._extra_infos(semester)
-        order = [((i.lesson_date, i.id, 0, 0), GridColumn("lesson", i.id)) for i in lessons]
+        order = [(self._lesson_key(self._lesson(i.id)), GridColumn("lesson", i.id)) for i in lessons]
         order += [(self._col_key(self._column(e.id)), GridColumn(e.kind, e.id)) for e in extras]
         columns = [col for _, col in sorted(order, key=lambda x: x[0])]
         columns.append(GridColumn("semester", None))
@@ -323,27 +361,108 @@ class FakeJournalService:
     def _check_date(self, lesson_date: date) -> None:
         _check_date(self.journal.boundaries, self.journal.school_year, lesson_date)
 
+    def _resolve_semester(self, lesson_date, semester, current=None) -> int:
+        if lesson_date is not None:
+            found = _check_date(self.journal.boundaries, self.journal.school_year, lesson_date)
+            if semester is not None and semester != found:
+                raise JournalError("Семестр не збігається з датою уроку")
+            return found
+        if semester is None:
+            if current is not None:
+                return current
+            raise JournalError("Оберіть семестр")
+        if semester not in (1, 2):
+            raise JournalError("Семестр має бути 1 або 2")
+        return semester
+
     def create_lesson(
-        self, teacher_id, journal_id, lesson_date, lesson_type="regular", topic=None, homework=None
+        self, teacher_id, journal_id, lesson_date, lesson_type="regular", topic=None, homework=None,
+        notes=None, semester=None, insert_after=AUTO,
     ) -> LessonInfo:
         self._enter("create_lesson", journal_id, lesson_date, lesson_type, topic)
-        self._check_date(lesson_date)
-        lesson_id = self.add_lesson(lesson_date, lesson_type, _clean_topic(topic))
+        self.calls_detail.append(
+            {"name": "create_lesson", "date": lesson_date, "semester": semester, "insert_after": insert_after,
+             "notes": notes}
+        )
+        semester = self._resolve_semester(lesson_date, semester)
+        lesson_id = self.add_lesson(
+            lesson_date, lesson_type, _clean_topic(topic), semester=semester, insert_after=insert_after,
+            notes=_clean_notes(notes),
+        )
         self._lesson(lesson_id)["homework"] = _clean_homework(homework)
         return self._info(self._lesson(lesson_id))
 
     def update_lesson(
-        self, teacher_id, lesson_id, lesson_date, lesson_type, topic, homework=None
+        self, teacher_id, lesson_id, lesson_date, lesson_type, topic, homework=None,
+        notes=None, semester=None, reposition=False,
     ) -> LessonInfo:
         self._enter("update_lesson", lesson_id, lesson_date, lesson_type, topic)
+        self.calls_detail.append(
+            {"name": "update_lesson", "id": lesson_id, "date": lesson_date, "semester": semester,
+             "reposition": reposition, "notes": notes}
+        )
         row = self._lesson(lesson_id)
-        self._check_date(lesson_date)
-        row.update(date=lesson_date, type=lesson_type, topic=_clean_topic(topic),
-                   homework=_clean_homework(homework))
+        new_semester = self._resolve_semester(lesson_date, semester, current=row["semester"])
+        topic, homework, notes = _clean_topic(topic), _clean_homework(homework), _clean_notes(notes)
+        if reposition or new_semester != row["semester"]:
+            self.lessons.remove(row)
+            row["semester"], row["date"] = new_semester, lesson_date
+            self._place(row, AUTO)
+        row.update(date=lesson_date, semester=new_semester, type=lesson_type, topic=topic,
+                   homework=homework, notes=notes)
         for column in self.columns:  # стовпчики-супутники їдуть разом з якорем
             if column["after"] == lesson_id:
-                column["date"] = lesson_date
+                column["date"], column["semester"] = lesson_date, new_semester
         return self._info(row)
+
+    def date_order_warning(self, teacher_id, journal_id, lesson_date, lesson_id=None, insert_after=AUTO):
+        self._enter("date_order_warning", journal_id, lesson_date, lesson_id)
+        if lesson_date is None:
+            return None
+        try:
+            semester = _check_date(self.journal.boundaries, self.journal.school_year, lesson_date)
+        except JournalError:
+            return None
+        others = [x for x in self.lessons if x["id"] != lesson_id]
+        if lesson_id is not None:
+            own = self._lesson(lesson_id)
+            if own["semester"] != semester:
+                return None
+            before = [x for x in others if self._index(x) < self._index(own)]
+        else:
+            probe = {"id": 0, "date": lesson_date, "semester": semester}
+            saved = self.lessons
+            self.lessons = list(others)
+            self._place(probe, insert_after)
+            before = self.lessons[: self.lessons.index(probe)]
+            self.lessons = saved
+        following = others[len(before):]
+        number = len(before) + 1
+        previous = next(
+            ((i, x) for i, x in reversed(list(enumerate(before, 1))) if x["semester"] == semester and x["date"]),
+            None,
+        )
+        nxt = next(
+            ((i, x) for i, x in enumerate(following, number + 1) if x["semester"] == semester and x["date"]),
+            None,
+        )
+        parts = []
+        if previous and previous[1]["date"] > lesson_date:
+            parts.append(
+                f"Урок № {number} ({lesson_date:%d.%m}) стоятиме після уроку № {previous[0]} "
+                f"з пізнішою датою ({previous[1]['date']:%d.%m})."
+            )
+        if nxt and nxt[1]["date"] < lesson_date:
+            parts.append(
+                f"Урок № {number} ({lesson_date:%d.%m}) стоятиме перед уроком № {nxt[0]} "
+                f"з ранішою датою ({nxt[1]['date']:%d.%m})."
+            )
+        return " ".join(parts) or None
+
+    def next_undated_lesson(self, teacher_id, journal_id, semester) -> LessonInfo | None:
+        self._enter("next_undated_lesson", journal_id, semester)
+        row = next((x for x in self.lessons if x["semester"] == semester and x["date"] is None), None)
+        return self._info(row) if row else None
 
     def set_homework(self, teacher_id, lesson_id, homework) -> LessonInfo:
         self._enter("set_homework", lesson_id, homework)
@@ -360,11 +479,10 @@ class FakeJournalService:
                 f"Урок має оцінки чи позначки ({count}) — його не можна видалити. "
                 "Спершу очистьте клітинки цього уроку."
             )
-        ordered = sorted(self.lessons, key=self._lesson_key)
-        index = ordered.index(row)
-        previous = ordered[index - 1] if index else None
+        index = self._index(row)
+        previous = self.lessons[index - 1] if index else None
         # як у сервісі: лише попередній урок того самого семестру
-        if previous is not None and self._semester_of(previous["date"]) != self._semester_of(row["date"]):
+        if previous is not None and previous["semester"] != row["semester"]:
             previous = None
         attached = [c for c in self.columns if c["after"] == lesson_id]
         if previous is not None:
@@ -387,7 +505,7 @@ class FakeJournalService:
         if any(c["kind"] == kind and c["after"] == after_lesson_id for c in self.columns):
             raise JournalError(COLUMN_EXISTS)
         column_id = self.add_column(kind, after_lesson_id)
-        return next(i for i in self._extra_infos(self._semester_of(after["date"])) if i.id == column_id)
+        return next(i for i in self._extra_infos(after["semester"]) if i.id == column_id)
 
     def move_column(self, teacher_id, column_id, after_lesson_id) -> ExtraColumnInfo:
         self._enter("move_column", column_id, after_lesson_id)
@@ -397,8 +515,8 @@ class FakeJournalService:
                for c in self.columns):
             raise JournalError(COLUMN_EXISTS)
         column["after"] = after_lesson_id
-        column["date"] = after["date"]
-        return next(i for i in self._extra_infos(self._semester_of(after["date"])) if i.id == column_id)
+        column["date"], column["semester"] = after["date"], after["semester"]
+        return next(i for i in self._extra_infos(after["semester"]) if i.id == column_id)
 
     def delete_column(self, teacher_id, column_id) -> None:
         self._enter("delete_column", column_id)

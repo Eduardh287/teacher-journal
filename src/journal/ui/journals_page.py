@@ -45,15 +45,28 @@ from journal.services.journal_types import (
 )
 from journal.ui import export_dialog, icons, theme
 from journal.ui.journal_dialogs import DeleteJournalDialog, JournalSettingsDialog, LessonDialog, NewJournalDialog
-from journal.ui.journal_grid import JournalGridView
+from journal.ui.journal_grid import JournalGridView, lesson_day_text
 from journal.ui.lesson_panel import LessonPanel
 from journal.ui.service_scope import service_scope
-from journal.ui.widgets import CardListView, EmptyState, EntityCard, button, confirm, error_label, label, segment_button
+from journal.ui.widgets import (
+    CardListView,
+    EmptyState,
+    EntityCard,
+    ask_choice,
+    button,
+    confirm,
+    error_label,
+    label,
+    segment_button,
+)
 
 PANEL_WIDTH = 340  # початкова ширина панелі уроків
 PANEL_MIN_WIDTH = 260
 BANNER_MS = 5000  # скільки видно повідомлення про помилку
 GENERIC_ERROR_TEXT = "Не вдалося виконати дію. Спробуйте ще раз."
+PLAN_YES = "Так, поставити дату"
+PLAN_NO = "Ні, новий урок"
+PLAN_CANCEL = "Скасувати"
 
 ApiFactory = Callable[[], AbstractContextManager[JournalApi]]
 
@@ -473,7 +486,7 @@ class JournalsPage(QWidget):
         if extra is None or not lessons:
             return
         items = [
-            f"{lesson.number}. {lesson.lesson_date:%d.%m}" + (f" · {lesson.topic}" if lesson.topic else "")
+            f"{lesson.number}. {lesson_day_text(lesson)}" + (f" · {lesson.topic}" if lesson.topic else "")
             for lesson in lessons
         ]
         # Нинішнє місце — останній урок перед стовпчиком у порядку відображення (GridData.columns).
@@ -543,12 +556,38 @@ class JournalsPage(QWidget):
     def _lesson(self, lesson_id: int) -> LessonInfo | None:
         return next((x for x in self.grid_view.grid_model.lessons if x.id == lesson_id), None)
 
+    def _journal_boundaries(self):
+        return self._grid.journal.boundaries if self._grid is not None else None
+
+    def _next_planned(self, semester: int) -> LessonInfo | None:
+        """Наступний урок семестру без дати («з плану»), якщо він є."""
+        journal_id = self._journal_id
+        ok, planned = self._call(
+            lambda api: api.next_undated_lesson(self.teacher_id, journal_id, semester), banner=True
+        )
+        return planned if ok else None
+
+    def _ask_planned(self, planned: LessonInfo) -> int:
+        """0 — взяти тему з плану, 1 — новий урок, 2 — скасувати."""
+        topic = planned.topic or "тема не вказана"
+        text = f"Взяти наступну тему з плану? Урок № {planned.number}: {topic}"
+        return ask_choice(self, text, [PLAN_YES, PLAN_NO, PLAN_CANCEL])
+
     def _on_new_lesson(self) -> None:
         self.grid_view.flush_pending()
+        planned = self._next_planned(self._semester)
+        if planned is not None:
+            choice = self._ask_planned(planned)
+            if choice == 2:
+                return
+            if choice == 0:  # діалог цього уроку з сьогоднішньою датою
+                self._on_edit_lesson(planned.id, prefill_date=date.today())
+                return
         lessons = self.grid_view.grid_model.lessons
         dialog = LessonDialog(
             self.teacher_id, self._api_factory, self._journal_id, parent=self,
             after_lesson_id=lessons[-1].id if lessons else None,
+            semester=self._semester, boundaries=self._journal_boundaries(),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -560,12 +599,49 @@ class JournalsPage(QWidget):
             self._show_lesson(dialog.result_info)
 
     def new_lesson_today(self) -> None:
-        """Ctrl+N: звичайний урок на сьогодні без діалогу."""
+        """Ctrl+N: звичайний урок на сьогодні без діалогу (або наступна тема з плану, якщо вона є)."""
         if self._grid is None:
             return
+        today = date.today()
+        try:
+            semester = semester_for_date(today, self._journal_boundaries())
+        except JournalError:
+            semester = self._semester  # канікули: беремо відкритий семестр
+        planned = self._next_planned(semester)
+        if planned is not None:
+            choice = self._ask_planned(planned)
+            if choice == 2:
+                return
+            if choice == 0:
+                self._assign_date(planned, today)
+                return
         journal_id = self._journal_id
         ok, lesson = self._call(
-            lambda api: api.create_lesson(self.teacher_id, journal_id, date.today(), "regular", None), banner=True
+            lambda api: api.create_lesson(self.teacher_id, journal_id, today, "regular", None), banner=True
+        )
+        if ok:
+            self._show_lesson(lesson)
+
+    def _assign_date(self, planned: LessonInfo, day: date) -> None:
+        """Урок з плану отримує дату; якщо вона порушує порядок дат — питаємо (Зберегти так / За датою / Скасувати)."""
+        journal_id = self._journal_id
+        ok, warning = self._call(
+            lambda api: api.date_order_warning(self.teacher_id, journal_id, day, planned.id), banner=True
+        )
+        if not ok:
+            return
+        reposition = False
+        if warning:
+            choice = ask_choice(self, warning, ["Зберегти так", "Поставити за датою", "Скасувати"])
+            if choice == 2:
+                return
+            reposition = choice == 1
+        ok, lesson = self._call(
+            lambda api: api.update_lesson(
+                self.teacher_id, planned.id, day, planned.lesson_type, planned.topic, planned.homework,
+                planned.notes, None, reposition,
+            ),
+            banner=True,
         )
         if ok:
             self._show_lesson(lesson)
@@ -576,13 +652,16 @@ class JournalsPage(QWidget):
         self.reload_grid(select_lesson_id=lesson.id)
         self.grid_view.setFocus()
 
-    def _on_edit_lesson(self, lesson_id: int, focus_topic: bool = False) -> None:
+    def _on_edit_lesson(
+        self, lesson_id: int, focus_topic: bool = False, prefill_date: date | None = None
+    ) -> None:
         self.grid_view.flush_pending()
         lesson = self._lesson(lesson_id)
         if lesson is None:
             return
         dialog = LessonDialog(
-            self.teacher_id, self._api_factory, self._journal_id, lesson, parent=self, focus_topic=focus_topic
+            self.teacher_id, self._api_factory, self._journal_id, lesson, parent=self, focus_topic=focus_topic,
+            semester=self._semester, boundaries=self._journal_boundaries(), prefill_date=prefill_date,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_info is not None:
             self._show_lesson(dialog.result_info)
@@ -596,9 +675,8 @@ class JournalsPage(QWidget):
         # завантаження: оцінки, щойно введені з клавіатури, теж мають захищати урок.
         live_count = sum(1 for (_, lid) in self.grid_view.grid_model.cells if lid == lesson_id)
         # Урок з відмітками не видаляється (рішення викладачки): причину каже сервіс — показуємо її як є.
-        if max(lesson.entry_count, live_count) == 0 and not confirm(self,
-            f"Видалити урок {lesson.lesson_date:%d.%m.%Y}?", "Видалити"
-        ):
+        name = f"{lesson.lesson_date:%d.%m.%Y}" if lesson.lesson_date else f"№ {lesson.number}"
+        if max(lesson.entry_count, live_count) == 0 and not confirm(self, f"Видалити урок {name}?", "Видалити"):
             return
         ok, _ = self._call(lambda api: api.delete_lesson(self.teacher_id, lesson_id), banner=True, inform=True)
         if ok:
