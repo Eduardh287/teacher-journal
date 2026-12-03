@@ -6,6 +6,7 @@
 """
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -24,7 +25,9 @@ NO_TABLE = "У файлі не знайдено таблиці з колонко
 UNSAFE = "Файл містить небезпечний вміст і не може бути імпортований."
 TOO_BIG = "Файл завеликий для імпорту."
 
-_SEMESTER_RE = re.compile(r"^(іі|і|ii|i|1|2)\s*семестр\.?$")
+# Рядок-розділювач: лише «І/ІІ/I/II/1/2 семестр» (будь-яка суміш кирилиці й латиниці в римській цифрі),
+# далі за бажанням «(94 год)», «— 80 годин», «, 80 год». Довше речення про семестр — це урок.
+_SEMESTER_RE = re.compile(r"^(?:([іi]{1,2})|([12]))\s*семестр(?:\s*[(,—–-].*)?\.?$")
 _SECTION_RE = re.compile(r"^[РP]\.(\s|\d)")
 _DATE_RE = re.compile(r"^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2}|\d{4}))?\.?$")
 
@@ -71,6 +74,8 @@ def parse_plan(path: str | Path) -> ParsedPlan:
         filled = [t for t in texts if t]
         if len(filled) == 1 and (found := _semester_of(filled[0])) is not None:
             semester, has_semesters = found, True
+            continue
+        if filled and all(t.isdigit() for t in filled):  # рядок нумерації колонок («1 | 2 | 3 …») — не урок
             continue
         by_column = {start: paragraphs for start, paragraphs in cells}
         topic_cell = by_column.get(columns["topic"], [])
@@ -127,7 +132,7 @@ def _read_document(path: Path) -> ElementTree.Element:
                 data = stream.read(MAX_XML_BYTES + 1)
     except PlanImportError:
         raise
-    except (zipfile.BadZipFile, KeyError, OSError, EOFError, NotImplementedError, RuntimeError):
+    except (zipfile.BadZipFile, KeyError, OSError, EOFError, NotImplementedError, RuntimeError, zlib.error):
         raise PlanImportError(NOT_DOCX) from None
     if len(data) > MAX_XML_BYTES:
         raise PlanImportError(TOO_BIG)
@@ -135,7 +140,7 @@ def _read_document(path: Path) -> ElementTree.Element:
         raise PlanImportError(UNSAFE)
     try:
         return ElementTree.fromstring(data)
-    except ElementTree.ParseError:
+    except (ElementTree.ParseError, LookupError, ValueError):  # LookupError — невідоме кодування XML
         raise PlanImportError(NOT_DOCX) from None
 
 
@@ -213,7 +218,8 @@ def _semester_of(text: str) -> int | None:
     match = _SEMESTER_RE.match(text.strip().lower())
     if match is None:
         return None
-    return 2 if match.group(1) in ("іі", "ii", "2") else 1
+    roman, digit = match.groups()
+    return int(digit) if digit else len(roman)
 
 
 def _clean_topic(paragraphs: list[str], whole: str) -> str:

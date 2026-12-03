@@ -3,6 +3,7 @@
 Справжній файл викладачки не комітиться; за наявності шляху в PLAN_SAMPLE_DOCX є необов'язкова перевірка.
 """
 import os
+import random
 import zipfile
 from xml.sax.saxutils import escape
 
@@ -98,11 +99,37 @@ def test_columns_by_header_text_in_other_order(tmp_path):
 @pytest.mark.parametrize(
     ("text", "semester"),
     [("І семестр", 1), ("ІІ семестр", 2), ("I семестр", 1), ("II семестр", 2), ("1 семестр", 1), ("2 семестр", 2),
-     ("  іі  Семестр ", 2)],
+     ("  іі  Семестр ", 2),
+     ("ІІ семестр (94 год)", 2), ("I семестр — 80 годин", 1), ("І семестр - 80 год", 1), ("ІІ семестр, 95 годин", 2),
+     ("IІ семестр", 2), ("Iі семестр", 2), ("іI семестр", 2), ("Іi СЕМЕСТР.", 2), ("1 семестр (80 год)", 1)],
 )
 def test_semester_separators(tmp_path, text, semester):
     plan = parse_plan(build(tmp_path, header_row(), separator(text), lesson_row("Тема")))
     assert plan.has_semesters and plan.rows[0].semester == semester
+
+
+@pytest.mark.parametrize(
+    "topic",
+    ["Узагальнення та систематизація знань за І-й семестр", "Повторення за I семестр", "Підсумки за 1 семестр",
+     "Семестр", "ІІІ семестр"],
+)
+def test_long_sentence_about_semester_stays_a_lesson(tmp_path, topic):
+    plan = parse_plan(build(tmp_path, header_row(), lesson_row(topic)))
+    assert not plan.has_semesters and [r.topic for r in plan.rows] == [topic]
+
+
+def test_separator_with_trailing_text_does_not_become_a_lesson(tmp_path):
+    plan = parse_plan(
+        build(tmp_path, header_row(), separator("І семестр (80 год)"), lesson_row("А"),
+              separator("ІІ семестр — 95 годин"), lesson_row("Б"))
+    )
+    assert [(r.semester, r.topic) for r in plan.rows] == [(1, "А"), (2, "Б")]
+
+
+def test_column_numbering_row_is_skipped(tmp_path):
+    numbering = row(*(cell(str(n)) for n in range(1, 7)))
+    plan = parse_plan(build(tmp_path, header_row(), numbering, separator("І семестр"), lesson_row("Тема"), numbering))
+    assert [(r.index, r.topic) for r in plan.rows] == [(1, "Тема")] and plan.warnings == []
 
 
 def test_section_and_marker_paragraphs_are_dropped(tmp_path):
@@ -199,6 +226,27 @@ def test_non_zip_and_doc_files_refused(tmp_path):
     for path in (garbage, old_doc, tmp_path / "missing.docx"):
         with pytest.raises(PlanImportError, match="Файл має бути у форматі .docx"):
             parse_plan(path)
+
+
+def test_corrupted_deflate_stream_refused(tmp_path):
+    path = tmp_path / "broken.docx"
+    rng = random.Random(1)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", "".join(rng.choice("абвгдежзик ") for _ in range(4000)))
+    raw = bytearray(path.read_bytes())
+    for i in range(60, 80):  # псуємо початок стиснутого потоку (каталог zip лишається цілим)
+        raw[i] ^= 0xFF
+    path.write_bytes(bytes(raw))
+    with pytest.raises(PlanImportError, match="Файл має бути у форматі .docx"):
+        parse_plan(path)
+
+
+def test_unknown_xml_encoding_refused(tmp_path):
+    path = tmp_path / "enc.docx"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", f'<?xml version="1.0" encoding="foo"?><w:document {NS}/>')
+    with pytest.raises(PlanImportError, match="Файл має бути у форматі .docx"):
+        parse_plan(path)
 
 
 def test_zip_without_document_xml_refused(tmp_path):
