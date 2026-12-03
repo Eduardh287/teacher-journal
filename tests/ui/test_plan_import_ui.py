@@ -223,6 +223,53 @@ def test_combo_hidden_when_file_has_semesters(make_dialog):
     assert make_dialog(make_plan()).semester_combo is None
 
 
+# ---------- семестр за датою, номери рядків ----------
+
+
+def test_dated_rows_without_file_semester_are_by_date(make_dialog):
+    plan = make_plan(first=3, second=0, has_semesters=False)
+    plan.rows[0].lesson_date_text = "20.09"
+    plan.rows[1].lesson_date_text = "03.02"
+    dialog = make_dialog(plan)
+    assert [dialog.table.item(i, COL_SEMESTER).text() for i in range(3)] == ["за датою", "за датою", "I"]
+    assert dialog.summary_label.text() == "Буде створено: I семестр — 1 урок, за датою — 2 уроки"
+    dialog.semester_combo.setCurrentIndex(1)  # комбо впливає лише на рядок без дати
+    assert [dialog.table.item(i, COL_SEMESTER).text() for i in range(3)] == ["за датою", "за датою", "II"]
+    assert dialog.summary_label.text() == "Буде створено: II семестр — 1 урок, за датою — 2 уроки"
+    dialog.create_button.click()
+    assert [(i.semester, i.row_number) for i in dialog.calls[0]] == [(None, 1), (None, 2), (2, 3)]
+
+
+def test_by_date_rows_ignore_locks_and_semester_buttons(make_dialog):
+    plan = make_plan(first=1, second=1)
+    plan.rows[0].semester = None
+    plan.rows[0].lesson_date_text = "20.09"  # перед першим розділювачем
+    dialog = make_dialog(plan, locked={1, 2})
+    assert checked(dialog) == [True, False]  # «за датою» не блокується в UI — замок перевірить сервіс
+    assert dialog.summary_label.text() == "Буде створено: за датою — 1 урок"
+    dialog.only_first_btn.click()
+    assert checked(dialog) == [False, False]
+    dialog.select_all_btn.click()
+    assert checked(dialog) == [True, False]
+
+
+def test_rows_with_file_semester_keep_it_even_with_date(make_dialog):
+    plan = make_plan(first=1, second=0)
+    plan.rows[0].lesson_date_text = "20.09"
+    dialog = make_dialog(plan)
+    assert dialog.table.item(0, COL_SEMESTER).text() == "I"
+    dialog.create_button.click()
+    assert dialog.calls[0][0].semester == 1
+
+
+def test_create_passes_preview_row_numbers(make_dialog):
+    plan = make_plan(first=3, second=0)
+    dialog = make_dialog(plan)
+    dialog.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+    dialog.create_button.click()
+    assert [i.row_number for i in dialog.calls[0]] == [2, 3]
+
+
 # ---------- створення ----------
 
 

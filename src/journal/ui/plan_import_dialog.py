@@ -45,6 +45,7 @@ from journal.ui.widgets import button, error_label, label
 FILE_FILTER = "Документ Word (*.docx)"
 GENERIC_IMPORT_ERROR = "Не вдалося створити уроки. Спробуйте ще раз."
 ROMAN = {1: "I", 2: "II"}
+BY_DATE = "за датою"  # семестр рядка без семестру в файлі, але з датою визначає сервіс за датою
 MAX_SHOWN_WARNINGS = 8
 
 COL_CHECK, COL_NUMBER, COL_SEMESTER, COL_TOPIC, COL_TYPE, COL_HOMEWORK, COL_NOTES, COL_DATE = range(8)
@@ -185,7 +186,7 @@ class PlanImportDialog(QDialog):
         header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(COL_TOPIC, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((COL_CHECK, 40), (COL_NUMBER, 50), (COL_SEMESTER, 80), (COL_TYPE, 210),
+        for column, width in ((COL_CHECK, 40), (COL_NUMBER, 50), (COL_SEMESTER, 90), (COL_TYPE, 210),
                               (COL_HOMEWORK, 180), (COL_NOTES, 150), (COL_DATE, 90)):
             table.setColumnWidth(column, width)
         warned = self._warned_rows()
@@ -264,6 +265,10 @@ class PlanImportDialog(QDialog):
     # Семестри, блокування, вибір
     # ------------------------------------------------------------------
 
+    def is_by_date(self, row: PlanRow) -> bool:
+        """Рядок без семестру у файлі, але з датою: семестр визначить сервіс за датою."""
+        return row.semester is None and bool(row.lesson_date_text)
+
     def effective_semester(self, row: PlanRow) -> int:
         if row.semester is not None:
             return row.semester
@@ -278,9 +283,10 @@ class PlanImportDialog(QDialog):
         table.blockSignals(True)
         blocked: set[int] = set()
         for position, row in enumerate(self.plan.rows):
+            by_date = self.is_by_date(row)
             semester = self.effective_semester(row)
-            table.item(position, COL_SEMESTER).setText(ROMAN[semester])
-            is_locked = semester in self.locked
+            table.item(position, COL_SEMESTER).setText(BY_DATE if by_date else ROMAN[semester])
+            is_locked = not by_date and semester in self.locked  # за датою — замок перевірить сервіс
             check = table.item(position, COL_CHECK)
             if is_locked:
                 blocked.add(semester)
@@ -320,7 +326,10 @@ class PlanImportDialog(QDialog):
         for position, row in enumerate(self.plan.rows):
             if self._row_locked[position]:
                 continue
-            wanted = semesters is None or self.effective_semester(row) in semesters
+            if self.is_by_date(row):
+                wanted = semesters is None
+            else:
+                wanted = semesters is None or self.effective_semester(row) in semesters
             self.table.item(position, COL_CHECK).setCheckState(
                 Qt.CheckState.Checked if wanted else Qt.CheckState.Unchecked
             )
@@ -335,10 +344,11 @@ class PlanImportDialog(QDialog):
             self._update_summary()
 
     def selected_counts(self) -> dict[int, int]:
+        """Позначені рядки за семестром; ключ 0 — рядки «за датою» (семестр визначить сервіс)."""
         counts: dict[int, int] = {}
         for position, row in enumerate(self.plan.rows):
             if self._is_checked(position) and not self._row_locked[position]:
-                semester = self.effective_semester(row)
+                semester = 0 if self.is_by_date(row) else self.effective_semester(row)
                 counts[semester] = counts.get(semester, 0) + 1
         return counts
 
@@ -346,7 +356,9 @@ class PlanImportDialog(QDialog):
         counts = self.selected_counts()
         if not counts:
             return "Буде створено: нічого"
-        parts = [f"{ROMAN[s]} семестр — {lessons_text(counts[s])}" for s in sorted(counts)]
+        parts = [f"{ROMAN[s]} семестр — {lessons_text(counts[s])}" for s in sorted(counts) if s]
+        if 0 in counts:
+            parts.append(f"{BY_DATE} — {lessons_text(counts[0])}")
         return "Буде створено: " + ", ".join(parts)
 
     def _update_summary(self) -> None:
@@ -366,12 +378,13 @@ class PlanImportDialog(QDialog):
             combo: QComboBox = self.table.cellWidget(position, COL_TYPE)
             items.append(
                 PlanImportItem(
-                    semester=self.effective_semester(row),
+                    semester=None if self.is_by_date(row) else self.effective_semester(row),
                     lesson_date_text=row.lesson_date_text,
                     topic=self.table.item(position, COL_TOPIC).text(),
                     homework=self.table.item(position, COL_HOMEWORK).text(),
                     notes=self.table.item(position, COL_NOTES).text(),
                     lesson_type=combo.currentData(),
+                    row_number=row.index,
                 )
             )
         return items
