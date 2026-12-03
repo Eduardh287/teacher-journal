@@ -79,8 +79,8 @@ def test_layout_and_print_setup(tmp_path):
 
 def test_lessons_sheet(tmp_path):
     ws = load_workbook(write_export(sample_table(), tmp_path / "out.xlsx"))["Уроки"]
-    assert [c.value for c in ws[1]] == ["№", "Дата", "Тип", "Тема", "Домашнє завдання"]
-    assert [c.value for c in ws[2]] == [1, "02.09.2025", "Звичайний урок", "Дроби", "п. 3"]
+    assert [c.value for c in ws[1]] == ["№", "Дата", "Тип", "Тема", "Домашнє завдання", "Примітки"]
+    assert [c.value for c in ws[2]] == [1, "02.09.2025", "Звичайний урок", "Дроби", "п. 3", None]
 
 
 def test_overwrite_existing_file(tmp_path):

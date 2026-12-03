@@ -22,8 +22,10 @@ def apply_boundaries(
     ids = list(by_journal)
     # Extra-стовпчики (тематична, зошит) теж прив'язані до дати: after_date завжди дорівнює даті
     # уроку-якоря (сервіс синхронізує її при створенні, перенесенні, зміні дати й видаленні якоря).
+    # Уроки без дати та стовпчики з after_date = NULL (якір без дати) не перевіряються й лишаються у своєму семестрі.
     dated = [(lesson, lesson.journal_id, lesson.lesson_date) for lesson in repo.lessons_of_journals(ids)]
     dated += [(column, column.journal_id, column.after_date) for column in repo.extra_columns_of_journals(ids)]
+    dated = [entry for entry in dated if entry[2] is not None]
     conflicts: list[LessonConflict] = []
     new_semesters: list[tuple[Lesson | ExtraColumn, int]] = []
     for item, journal_id, day in dated:

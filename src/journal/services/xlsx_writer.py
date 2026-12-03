@@ -128,16 +128,17 @@ def _landscape(ws, title_rows: str) -> None:
 
 
 def _lessons_sheet(ws, table: ExportTable) -> None:
-    for column, text in enumerate(("№", "Дата", "Тип", "Тема", "Домашнє завдання"), start=1):
+    for column, text in enumerate(("№", "Дата", "Тип", "Тема", "Домашнє завдання", "Примітки"), start=1):
         _style_head(ws.cell(1, column, text))
     for number, lesson in enumerate(table.lessons, start=2):
-        values = (lesson.number, f"{lesson.lesson_date:%d.%m.%Y}", lesson.type_name, lesson.topic, lesson.homework)
+        day = f"{lesson.lesson_date:%d.%m.%Y}" if lesson.lesson_date else ""
+        values = (lesson.number, day, lesson.type_name, lesson.topic, lesson.homework, lesson.notes)
         for column, value in enumerate(values, start=1):
             cell = ws.cell(number, column)
             _put(cell, value or None)
             cell.border = _BORDER
             cell.alignment = _CENTER if column <= 2 else _WRAP
-    for column, width in zip("ABCDE", (6, 12, 22, 45, 45), strict=True):
+    for column, width in zip("ABCDEF", (6, 12, 22, 45, 45, 40), strict=True):
         ws.column_dimensions[column].width = width
     ws.freeze_panes = "A2"
     _landscape(ws, "1:1")
