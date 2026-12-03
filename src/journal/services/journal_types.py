@@ -118,6 +118,18 @@ class LessonInfo:
 
 
 @dataclass(frozen=True)
+class PlanImportItem:
+    """Один урок для імпорту планування (етап 10). lesson_date_text — «дд.мм[.рр[рр]]» або порожньо."""
+
+    semester: int
+    lesson_date_text: str
+    topic: str
+    homework: str
+    notes: str
+    lesson_type: LessonTypeCode
+
+
+@dataclass(frozen=True)
 class CellInfo:
     attendance: AttendanceCode
     grade: int | None
@@ -223,7 +235,7 @@ class JournalApi(Protocol):
         self,
         teacher_id: int,
         journal_id: int,
-        lesson_date: date,
+        lesson_date: date | None,
         lesson_type: LessonTypeCode = "regular",
         topic: str | None = None,
         homework: str | None = None,
@@ -259,6 +271,16 @@ class JournalApi(Protocol):
         insert_after: "int | None | _Auto" = AUTO,
     ) -> str | None:
         """Текст попередження, якщо урок з цією датою стоятиме поза порядком дат; інакше None."""
+        ...
+
+    def plan_semesters_locked(self, teacher_id: int, journal_id: int) -> set[int]:
+        """Семестри, у яких уже є уроки, створені імпортом планування."""
+        ...
+
+    def import_plan(
+        self, teacher_id: int, journal_id: int, rows: "list[PlanImportItem]"
+    ) -> dict[int, int]:
+        """Створює уроки з планування одним махом (усе або нічого). Повертає кількість уроків за семестром."""
         ...
 
     def next_undated_lesson(self, teacher_id: int, journal_id: int, semester: int) -> LessonInfo | None:

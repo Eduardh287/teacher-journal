@@ -105,6 +105,9 @@ class Lesson(TimestampMixin, Base):
     topic: Mapped[str | None] = mapped_column(String(255))
     homework: Mapped[str | None] = mapped_column(Text)  # домашнє завдання (до 500 символів, перевіряє сервіс)
     notes: Mapped[str | None] = mapped_column(Text)  # примітки (до 500 символів, перевіряє сервіс)
+    # Урок створено імпортом календарно-тематичного планування (етап 10): за цим прапорцем семестр
+    # вважається вже імпортованим.
+    from_plan: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     lesson_type: Mapped[LessonType] = mapped_column(
         _text_enum(LessonType, "lesson_type"), default=LessonType.REGULAR, server_default="regular"
     )

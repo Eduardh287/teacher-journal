@@ -157,6 +157,14 @@ class JournalRepository:
 
     # --- стовпчики без дати, підсумкові оцінки (етап 6) ---
 
+    def plan_semesters(self, journal_id: int) -> set[int]:
+        """Семестри журналу, де є хоч один урок, створений імпортом планування."""
+        return set(
+            self.session.scalars(
+                select(Lesson.semester).where(Lesson.journal_id == journal_id, Lesson.from_plan.is_(True)).distinct()
+            )
+        )
+
     def all_lessons(self, journal_id: int) -> list[Lesson]:
         """Усі уроки журналу за (семестр, номер у журналі) — основа наскрізної нумерації й обчислень."""
         return list(
