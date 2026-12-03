@@ -49,6 +49,7 @@ MAX_SHOWN_WARNINGS = 8
 
 COL_CHECK, COL_NUMBER, COL_SEMESTER, COL_TOPIC, COL_TYPE, COL_HOMEWORK, COL_NOTES, COL_DATE = range(8)
 HEADERS = ["☑", "№", "Семестр", "Тема", "Тип", "Д/з", "Примітки", "Дата"]
+CELL_WIDGET_MARGIN = 14  # відступи комірки в темі: padding 6+6 і нижня рамка 1 (+ запас) — віджет комірки менший за рядок
 LIMITS = {COL_TOPIC: MAX_TOPIC, COL_HOMEWORK: MAX_HOMEWORK, COL_NOTES: MAX_NOTES}
 
 Importer = Callable[[list[PlanImportItem]], dict[int, int]]
@@ -126,7 +127,10 @@ class PlanImportDialog(QDialog):
         self.table = self._build_table()
         root.addWidget(self.table, 1)
 
-        self.summary_label = label("", object_name="PageTitle")
+        self.summary_label = label("")
+        summary_font = self.summary_label.font()
+        summary_font.setBold(True)
+        self.summary_label.setFont(summary_font)
         root.addWidget(self.summary_label)
         self.error_label = error_label()
         root.addWidget(self.error_label)
@@ -185,6 +189,8 @@ class PlanImportDialog(QDialog):
                               (COL_HOMEWORK, 180), (COL_NOTES, 150), (COL_DATE, 90)):
             table.setColumnWidth(column, width)
         warned = self._warned_rows()
+        # рядки мають вміщувати комбо «Тип» (у темі в нього відступи 8/10 px), інакше текст обрізається
+        row_height = 0
         warn_bg = QColor(theme.color("mark_sick_soft"))
         for position, row in enumerate(rows):
             table.setItem(position, COL_CHECK, self._check_item())
@@ -205,9 +211,15 @@ class PlanImportDialog(QDialog):
                 combo.addItem(name, code)
             combo.setCurrentIndex(max(combo.findData(row.lesson_type), 0))
             table.setCellWidget(position, COL_TYPE, combo)
+            combo.ensurePolished()  # sizeHint з урахуванням стилів теми
+            row_height = max(row_height, combo.sizeHint().height() + CELL_WIDGET_MARGIN)
             table.setItem(position, COL_HOMEWORK, self._text_item(row.homework))
             table.setItem(position, COL_NOTES, self._text_item(row.notes))
             table.setItem(position, COL_DATE, self._readonly_item(row.lesson_date_text))
+        if row_height:
+            table.verticalHeader().setDefaultSectionSize(row_height)
+            for position in range(len(rows)):
+                table.setRowHeight(position, row_height)
         return table
 
     @staticmethod

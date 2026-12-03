@@ -124,6 +124,19 @@ def test_edit_limits(make_dialog):
         assert not table.item(0, column).flags() & Qt.ItemFlag.ItemIsEditable
 
 
+def test_type_combo_is_not_clipped(make_dialog, qtbot):
+    dialog = make_dialog(make_plan(first=2, second=0))
+    qtbot.wait(50)  # дати таблиці розкласти віджети комірок
+    for row in range(2):
+        combo = dialog.table.cellWidget(row, COL_TYPE)
+        assert dialog.table.rowHeight(row) >= combo.sizeHint().height()
+        assert combo.height() >= combo.sizeHint().height()
+
+
+def test_summary_is_not_page_title(make_dialog):
+    assert make_dialog(make_plan()).summary_label.objectName() != "PageTitle"
+
+
 # ---------- кнопки вибору ----------
 
 
