@@ -41,8 +41,8 @@ def journal(svc, session, teacher):
     return make_journal(svc, session, teacher)
 
 
-def item(semester=1, topic="Тема", date_text="", homework="", notes="", kind="regular"):
-    return PlanImportItem(semester, date_text, topic, homework, notes, kind)
+def item(semester=1, topic="Тема", date_text="", homework="", notes="", kind="regular", row_number=None):
+    return PlanImportItem(semester, date_text, topic, homework, notes, kind, row_number)
 
 
 def grid_topics(svc, teacher, journal, semester):
@@ -202,6 +202,70 @@ def test_empty_texts_become_none(svc, teacher, journal):
     assert (lesson.topic, lesson.homework, lesson.notes) == ("Тема", None, None)
 
 
+# ---------- зауваження рецензії PR #34: номери рядків, семестр за датою ----------
+
+
+def test_error_uses_row_number_of_preview_and_keeps_topic(svc, teacher, journal, session):
+    rows = [item(1, "Добрий", row_number=4), item(1, "Канікулярна тема", "10.07", row_number=17)]
+    with pytest.raises(JournalError, match="канікули") as error:
+        svc.import_plan(teacher.id, journal.id, rows)
+    assert "Рядок 17 («Канікулярна тема»)" in str(error.value)
+    assert session.scalars(select(Lesson).where(Lesson.journal_id == journal.id)).all() == []
+
+
+def test_error_falls_back_to_list_position_without_row_number(svc, teacher, journal):
+    with pytest.raises(JournalError, match=r"Рядок 2 \(«Б»\)"):
+        svc.import_plan(teacher.id, journal.id, [item(1, "А"), item(1, "Б", "10.07")])
+
+
+def test_row_number_is_last_optional_field():
+    positional = PlanImportItem(1, "", "Т", "", "", "regular")
+    assert positional.row_number is None
+    assert PlanImportItem(1, "", "Т", "", "", "regular", 5).row_number == 5
+
+
+def test_semester_derived_from_date_when_none(svc, teacher, journal):
+    result = svc.import_plan(
+        teacher.id, journal.id,
+        [
+            item(None, "Вересень", "20.09"),
+            item(None, "Лютий", "03.02"),
+            item(2, "З файлу", "04.02"),
+            item(None, "Грудень", "05.12.2026"),
+        ],
+    )
+    assert result == {1: 2, 2: 2}
+    assert grid_topics(svc, teacher, journal, 1) == [("Вересень", date(2026, 9, 20)), ("Грудень", date(2026, 12, 5))]
+    assert grid_topics(svc, teacher, journal, 2) == [("Лютий", date(2027, 2, 3)), ("З файлу", date(2027, 2, 4))]
+
+
+def test_semester_none_without_date_is_rejected(svc, teacher, journal, session):
+    with pytest.raises(JournalError, match="1 або 2") as error:
+        svc.import_plan(teacher.id, journal.id, [item(1, "Добрий"), item(None, "Без дати", row_number=9)])
+    assert "Рядок 9" in str(error.value)
+    assert session.scalars(select(Lesson).where(Lesson.journal_id == journal.id)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("date_text", "message"),
+    [("10.07", "канікули"), ("05.09.2025", "навчальному року"), ("вересень", "не розпізнано")],
+)
+def test_derived_semester_bad_date_names_the_row(svc, teacher, journal, session, date_text, message):
+    with pytest.raises(JournalError, match=message) as error:
+        svc.import_plan(teacher.id, journal.id, [item(1, "Добрий"), item(None, "Погана", date_text, row_number=6)])
+    assert "Рядок 6 («Погана»)" in str(error.value)
+    assert session.scalars(select(Lesson).where(Lesson.journal_id == journal.id)).all() == []
+
+
+def test_derived_semester_respects_lock_before_any_write(svc, teacher, journal, session):
+    svc.import_plan(teacher.id, journal.id, [item(1, "Уже є")])
+    with pytest.raises(JournalError, match="У I семестрі вже є уроки з планування"):
+        svc.import_plan(teacher.id, journal.id, [item(2, "Лютий"), item(None, "Вересень", "20.09")])
+    assert [t for t, _ in grid_topics(svc, teacher, journal, 1)] == ["Уже є"]
+    assert grid_topics(svc, teacher, journal, 2) == []
+    assert svc.import_plan(teacher.id, journal.id, [item(None, "Лютий", "03.02")]) == {2: 1}
+
+
 # ---------- зауваження рецензії PR #33 ----------
 
 
@@ -263,6 +327,7 @@ def test_migration_adds_from_plan_with_false_default(engine):
     cfg = _config()
     engine.dispose()
     test_engine = create_engine(get_test_database_url())
+    created: dict[str, int] = {}
     try:
         command.downgrade(cfg, PREVIOUS)
         assert "from_plan" not in {c["name"] for c in inspect(test_engine).get_columns("lessons")}
@@ -270,15 +335,18 @@ def test_migration_adds_from_plan_with_false_default(engine):
             teacher = conn.execute(
                 text("INSERT INTO teachers (username, password_hash, full_name) VALUES ('mig_fp', 'x', 'M') RETURNING id")
             ).scalar()
+            created["teacher"] = teacher
             class_id = conn.execute(
                 text("INSERT INTO classes (teacher_id, name, school_year) VALUES (:t, '9-П', '2026-2027') RETURNING id"),
                 {"t": teacher},
             ).scalar()
+            created["class"] = class_id
             subject = conn.execute(text("SELECT id FROM subjects ORDER BY id LIMIT 1")).scalar()
             journal = conn.execute(
                 text("INSERT INTO journals (class_id, subject_id) VALUES (:c, :s) RETURNING id"),
                 {"c": class_id, "s": subject},
             ).scalar()
+            created["journal"] = journal
             conn.execute(
                 text("INSERT INTO lessons (journal_id, lesson_date, semester, position) VALUES (:j, '2026-09-01', 1, 1)"),
                 {"j": journal},
@@ -292,11 +360,14 @@ def test_migration_adds_from_plan_with_false_default(engine):
         assert "from_plan" not in {c["name"] for c in inspect(test_engine).get_columns("lessons")}
     finally:
         command.upgrade(cfg, "head")
-        with test_engine.begin() as conn:
-            conn.execute(text("DELETE FROM lessons WHERE journal_id IN (SELECT j.id FROM journals j JOIN classes c ON c.id = j.class_id WHERE c.name = '9-П')"))
-            conn.execute(text("DELETE FROM journals WHERE class_id IN (SELECT id FROM classes WHERE name = '9-П')"))
-            conn.execute(text("DELETE FROM classes WHERE name = '9-П'"))
-            conn.execute(text("DELETE FROM teachers WHERE username = 'mig_fp'"))
+        with test_engine.begin() as conn:  # лише рядки, створені цим тестом (за id)
+            if created.get("journal"):
+                conn.execute(text("DELETE FROM lessons WHERE journal_id = :j"), {"j": created["journal"]})
+                conn.execute(text("DELETE FROM journals WHERE id = :j"), {"j": created["journal"]})
+            if created.get("class"):
+                conn.execute(text("DELETE FROM classes WHERE id = :c"), {"c": created["class"]})
+            if created.get("teacher"):
+                conn.execute(text("DELETE FROM teachers WHERE id = :t"), {"t": created["teacher"]})
         test_engine.dispose()
 
 

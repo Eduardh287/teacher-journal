@@ -347,20 +347,29 @@ class JournalService:
         """Створює уроки з планування в одній транзакції: усе або нічого. Уроки стають у кінець свого
         семестру в порядку файлу (не за датою) з from_plan=True. Дата — з тексту «дд.мм[.рр[рр]]» за
         навчальним роком журналу; дата в канікулах, поза роком чи в іншому семестрі — JournalError з
-        назвою рядка. Семестр, де вже є уроки з планування, імпортувати знову не можна."""
+        назвою рядка (номер — PlanImportItem.row_number, інакше позиція в списку). Елемент без семестру
+        отримує його за датою (канікули чи дата поза роком — помилка). Семестр, де вже є уроки з
+        планування, імпортувати знову не можна (перевіряється й для семестру, визначеного за датою)."""
         journal = self._own_journal(teacher_id, journal_id)
         boundaries, year = boundaries_of(journal), journal.school_class.school_year
-        prepared: list[tuple[PlanImportItem, date | None, LessonType, str | None, str | None, str | None]] = []
-        for number, item in enumerate(rows, start=1):
+        prepared: list[tuple[int, date | None, LessonType, str | None, str | None, str | None]] = []
+        for position, item in enumerate(rows, start=1):
+            number = item.row_number or position
             try:
-                if item.semester not in (1, 2):
-                    raise JournalError("Семестр має бути 1 або 2")
                 lesson_date = _plan_date(item.lesson_date_text, boundaries, year)
-                if lesson_date is not None and _check_date(boundaries, year, lesson_date) != item.semester:
-                    raise JournalError("Дата належить іншому семестру")
+                if item.semester is None:
+                    if lesson_date is None:
+                        raise JournalError("Семестр має бути 1 або 2")
+                    semester = _check_date(boundaries, year, lesson_date)
+                else:
+                    if item.semester not in (1, 2):
+                        raise JournalError("Семестр має бути 1 або 2")
+                    semester = item.semester
+                    if lesson_date is not None and _check_date(boundaries, year, lesson_date) != semester:
+                        raise JournalError("Дата належить іншому семестру")
                 prepared.append(
                     (
-                        item,
+                        semester,
                         lesson_date,
                         _enum(LessonType, item.lesson_type, "Невідомий тип уроку"),
                         _clean_topic(item.topic),
@@ -370,7 +379,7 @@ class JournalService:
                 )
             except JournalError as error:
                 raise JournalError(f"Рядок {number} («{(item.topic or '')[:40]}»): {error}") from None
-        locked = self.repo.plan_semesters(journal_id) & {item.semester for item in rows}
+        locked = self.repo.plan_semesters(journal_id) & {p[0] for p in prepared}
         if locked:
             roman = "I" if min(locked) == 1 else "II"
             raise JournalError(
@@ -379,7 +388,7 @@ class JournalService:
         lessons = self.repo.all_lessons(journal_id)
         counts: dict[int, int] = {}
         for semester in (1, 2):
-            batch = [p for p in prepared if p[0].semester == semester]
+            batch = [p for p in prepared if p[0] == semester]
             if not batch:
                 continue
             in_semester = [x for x in lessons if x.semester == semester]
@@ -390,7 +399,7 @@ class JournalService:
             for x in lessons:
                 if x.position >= start:
                     x.position += len(batch)
-            for offset, (item, lesson_date, lesson_type, topic, homework, notes) in enumerate(batch):
+            for offset, (_semester, lesson_date, lesson_type, topic, homework, notes) in enumerate(batch):
                 lesson = Lesson(
                     journal_id=journal_id,
                     lesson_date=lesson_date,

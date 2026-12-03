@@ -119,14 +119,17 @@ class LessonInfo:
 
 @dataclass(frozen=True)
 class PlanImportItem:
-    """Один урок для імпорту планування (етап 10). lesson_date_text — «дд.мм[.рр[рр]]» або порожньо."""
+    """Один урок для імпорту планування (етап 10). lesson_date_text — «дд.мм[.рр[рр]]» або порожньо.
+    semester=None — семестр визначає сервіс за датою (потрібна дата). row_number — номер рядка в
+    перегляді (PlanRow.index) для повідомлень про помилки; без нього — позиція в переданому списку."""
 
-    semester: int
+    semester: int | None
     lesson_date_text: str
     topic: str
     homework: str
     notes: str
     lesson_type: LessonTypeCode
+    row_number: int | None = None
 
 
 @dataclass(frozen=True)
