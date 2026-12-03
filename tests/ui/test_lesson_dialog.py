@@ -1,12 +1,13 @@
 """Діалог уроку (етап 6): шість типів із датою та поле «Домашнє завдання» (без БД, з простим стабом сервісу)."""
 from contextlib import contextmanager
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtWidgets import QLabel
 
 from journal.services.grid_text import EXTRA_COLUMN_TYPES, FINAL_COLUMN_TITLES, LESSON_TYPES
-from journal.services.journal_types import MAX_HOMEWORK, ExtraColumnInfo, JournalError, LessonInfo
+from journal.services.journal_types import AUTO, MAX_HOMEWORK, ExtraColumnInfo, JournalError, LessonInfo
 from journal.ui.journal_dialogs import LessonDialog
 
 
@@ -14,16 +15,35 @@ class StubApi:
     def __init__(self):
         self.calls: list[tuple] = []
         self.error: Exception | None = None
+        self.extra: dict = {}
+        self.lessons: dict[int, list[LessonInfo]] = {}  # уроки семестрів для списку «МІСЦЕ»
+        self.warning: str | None = None
+        self.warning_calls: list[tuple] = []
 
-    def create_lesson(self, teacher_id, journal_id, lesson_date, lesson_type="regular", topic=None, homework=None):
+    def create_lesson(
+        self, teacher_id, journal_id, lesson_date, lesson_type="regular", topic=None, homework=None,
+        notes=None, semester=None, insert_after=AUTO,
+    ):
         if self.error:
             raise self.error
         self.calls.append(("create", journal_id, lesson_date, lesson_type, topic, homework))
-        return LessonInfo(1, lesson_date, 1, lesson_type, topic, 0, homework, 1)
+        self.extra = {"notes": notes, "semester": semester, "insert_after": insert_after}
+        return LessonInfo(1, lesson_date, semester or 1, lesson_type, topic, 0, homework, 1, notes)
 
-    def update_lesson(self, teacher_id, lesson_id, lesson_date, lesson_type, topic, homework=None):
+    def update_lesson(
+        self, teacher_id, lesson_id, lesson_date, lesson_type, topic, homework=None,
+        notes=None, semester=None, reposition=False,
+    ):
         self.calls.append(("update", lesson_id, lesson_date, lesson_type, topic, homework))
-        return LessonInfo(lesson_id, lesson_date, 1, lesson_type, topic, 0, homework, 1)
+        self.extra = {"notes": notes, "semester": semester, "reposition": reposition}
+        return LessonInfo(lesson_id, lesson_date, semester or 1, lesson_type, topic, 0, homework, 1, notes)
+
+    def get_grid(self, teacher_id, journal_id, semester):
+        return SimpleNamespace(lessons=self.lessons.get(semester, []))
+
+    def date_order_warning(self, teacher_id, journal_id, lesson_date, lesson_id=None, insert_after=AUTO):
+        self.warning_calls.append((lesson_date, lesson_id, insert_after))
+        return self.warning
 
 
     def create_column(self, teacher_id, journal_id, kind, after_lesson_id):

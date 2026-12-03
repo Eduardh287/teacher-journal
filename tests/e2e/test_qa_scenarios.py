@@ -1145,7 +1145,10 @@ def test_s8_keyboard_only_dialogs(window, teacher, session, drive, qtbot, msgs):
         "StudentDialog": (StudentDialog(tid, c9.id), ["поле «Коваленко Олена»", "кнопка «Додати ще»", "кнопка «Додати»"]),
         "LessonDialog": (
             LessonDialog(tid, factory, alg.id),
-            ["дата", "список", "поле «необов'язково»", "текст", "кнопка «Створити»"],  # + д/з (етап 6)
+            [
+                "дата", "галочка «Без дати»", "список", "поле «необов'язково»", "текст", "текст", "список",
+                "кнопка «Створити»",
+            ],  # + д/з (етап 6); етап 10: «Без дати», примітки, «МІСЦЕ»
         ),
         "NewJournalDialog": (NewJournalDialog(tid, factory), ["список", "список", "кнопка «Створити»"]),
         "JournalSettingsDialog": (
