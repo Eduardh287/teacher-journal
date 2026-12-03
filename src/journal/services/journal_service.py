@@ -29,8 +29,10 @@ from journal.services import grade_calc
 from journal.services.boundaries_rows import boundaries_of, set_boundaries
 from journal.services.class_service import StudentInfo
 from journal.services.journal_types import (
+    AUTO,
     MAX_COMMENT,
     MAX_HOMEWORK,
+    MAX_NOTES,
     MAX_TOPIC,
     AttendanceCode,
     CellInfo,
@@ -46,6 +48,7 @@ from journal.services.journal_types import (
     LessonInfo,
     LessonNotFound,
     LessonTypeCode,
+    _Auto,
     semester_for_date,
 )
 from journal.services.semesters import SemesterBoundaries, SemesterError
@@ -213,47 +216,133 @@ class JournalService:
         self,
         teacher_id: int,
         journal_id: int,
-        lesson_date: date,
+        lesson_date: date | None,
         lesson_type: LessonTypeCode = "regular",
         topic: str | None = None,
         homework: str | None = None,
+        notes: str | None = None,
+        semester: int | None = None,
+        insert_after: int | None | _Auto = AUTO,
     ) -> LessonInfo:
+        """Новий урок. З датою — семестр за датою; без дати — semester обов'язковий.
+
+        insert_after: AUTO — за датою (без дати — в кінець семестру), None — на початок семестру,
+        int — одразу після цього уроку (того самого журналу й семестру)."""
         journal = self._own_journal(teacher_id, journal_id)
-        semester = _check_date(boundaries_of(journal), journal.school_class.school_year, lesson_date)
+        semester = _resolve_semester(journal, lesson_date, semester)
+        new_type = _enum(LessonType, lesson_type, "Невідомий тип уроку")
+        topic, homework, notes = _clean_topic(topic), _clean_homework(homework), _clean_notes(notes)
+        lessons = self.repo.all_lessons(journal_id)
+        after = _slot(lessons, semester, lesson_date, insert_after)
         lesson = Lesson(
             journal_id=journal_id,
             lesson_date=lesson_date,
+            position=_make_room(lessons, semester, after),
             semester=semester,
-            lesson_type=_enum(LessonType, lesson_type, "Невідомий тип уроку"),
-            topic=_clean_topic(topic),
-            homework=_clean_homework(homework),
+            lesson_type=new_type,
+            topic=topic,
+            homework=homework,
+            notes=notes,
         )
         self.repo.add(lesson)
-        return self._info(lesson, 0)
+        lessons.append(lesson)
+        return _lesson_info(lesson, 0, _numbers(lessons)[lesson.id])
 
     def update_lesson(
         self,
         teacher_id: int,
         lesson_id: int,
-        lesson_date: date,
+        lesson_date: date | None,
         lesson_type: LessonTypeCode,
         topic: str | None,
         homework: str | None = None,
+        notes: str | None = None,
+        semester: int | None = None,
+        reposition: bool = False,
     ) -> LessonInfo:
+        """Зміна уроку. Дата урок НЕ переміщує (порядок — за номером), крім переходу в інший семестр
+        (тоді урок стає на місце за датою в новому семестрі) і reposition=True (місце за датою)."""
         lesson = self._own_lesson(teacher_id, lesson_id)
-        semester = _check_date(
-            boundaries_of(lesson.journal), lesson.journal.school_class.school_year, lesson_date
-        )
+        new_semester = _resolve_semester(lesson.journal, lesson_date, semester, current=lesson.semester)
         new_type = _enum(LessonType, lesson_type, "Невідомий тип уроку")  # усю перевірку — до першого присвоєння
-        topic, homework = _clean_topic(topic), _clean_homework(homework)
-        lesson.lesson_date, lesson.semester, lesson.lesson_type = lesson_date, semester, new_type
-        lesson.topic, lesson.homework = topic, homework
+        topic, homework, notes = _clean_topic(topic), _clean_homework(homework), _clean_notes(notes)
+        if reposition or new_semester != lesson.semester:
+            others = [x for x in self.repo.all_lessons(lesson.journal_id) if x.id != lesson.id]
+            after = _slot(others, new_semester, lesson_date, AUTO)
+            lesson.position = _make_room(others, new_semester, after)
+        lesson.lesson_date, lesson.semester, lesson.lesson_type = lesson_date, new_semester, new_type
+        lesson.topic, lesson.homework, lesson.notes = topic, homework, notes
         # Стовпчики, прив'язані до цього уроку, їдуть разом з ним (дата й семестр якоря).
         for column in self.repo.columns_anchored_to(lesson.id):
             column.after_date = lesson_date
-            column.semester = semester
+            column.semester = new_semester
         self.repo.session.flush()
         return self._info(lesson, self.repo.entry_count(lesson_id))
+
+    def date_order_warning(
+        self,
+        teacher_id: int,
+        journal_id: int,
+        lesson_date: date | None,
+        lesson_id: int | None = None,
+        insert_after: int | None | _Auto = AUTO,
+    ) -> str | None:
+        """Попередження для UI, якщо урок з цією датою стоятиме після уроку з пізнішою датою або перед
+        уроком з ранішою (найближчі сусіди з датою в порядку журналу). None — порядок у нормі.
+        lesson_id — редагований урок (він лишається на своєму місці, insert_after тоді ігнорується)."""
+        journal = self._own_journal(teacher_id, journal_id)
+        if lesson_date is None:
+            return None
+        try:
+            semester = _check_date(boundaries_of(journal), journal.school_class.school_year, lesson_date)
+        except JournalError:
+            return None  # збереження саме покаже причину
+        lessons = self.repo.all_lessons(journal_id)
+        others = [x for x in lessons if x.id != lesson_id]
+        if lesson_id is not None:
+            own = next((x for x in lessons if x.id == lesson_id), None)
+            if own is None or own.journal_id != journal_id:
+                raise LessonNotFound("Урок не знайдено")
+            if own.semester != semester:
+                return None  # в іншому семестрі урок стане на місце за датою
+            before = [x for x in others if _order(x) < _order(own)]
+        else:
+            after = _slot(others, semester, lesson_date, insert_after)
+            if after is None:
+                before = [x for x in others if x.semester < semester]
+            else:
+                before = [x for x in others if _order(x) <= _order(after)]
+        following = others[len(before):]
+        number = len(before) + 1
+        previous = next(
+            ((i, x) for i, x in reversed(list(enumerate(before, 1))) if x.semester == semester and x.lesson_date),
+            None,
+        )
+        nxt = next(
+            ((i, x) for i, x in enumerate(following, number + 1) if x.semester == semester and x.lesson_date),
+            None,
+        )
+        parts = []
+        if previous and previous[1].lesson_date > lesson_date:
+            parts.append(
+                f"Урок № {number} ({lesson_date:%d.%m}) стоятиме після уроку № {previous[0]} "
+                f"з пізнішою датою ({previous[1].lesson_date:%d.%m})."
+            )
+        if nxt and nxt[1].lesson_date < lesson_date:
+            parts.append(
+                f"Урок № {number} ({lesson_date:%d.%m}) стоятиме перед уроком № {nxt[0]} "
+                f"з ранішою датою ({nxt[1].lesson_date:%d.%m})."
+            )
+        return " ".join(parts) or None
+
+    def next_undated_lesson(self, teacher_id: int, journal_id: int, semester: int) -> LessonInfo | None:
+        """Перший (за порядком) урок семестру без дати."""
+        self._own_journal(teacher_id, journal_id)
+        lessons = self.repo.all_lessons(journal_id)
+        lesson = next((x for x in lessons if x.semester == semester and x.lesson_date is None), None)
+        if lesson is None:
+            return None
+        return _lesson_info(lesson, self.repo.entry_count(lesson.id), _numbers(lessons)[lesson.id])
 
     def set_homework(self, teacher_id: int, lesson_id: int, homework: str | None) -> LessonInfo:
         """Швидке редагування д/з: trim, порожнє → None, понад 500 символів → помилка."""
@@ -588,23 +677,27 @@ def _cell(calc: grade_calc.Calc, override) -> ComputedCell:
 
 
 def _numbers(lessons: list[Lesson]) -> dict[int, int]:
-    """Наскрізні номери уроків за навчальний рік: порядок (дата, id), з 1."""
-    ordered = sorted(lessons, key=lambda x: (x.lesson_date, x.id))
+    """Наскрізні номери уроків за навчальний рік: порядок (семестр, номер у журналі), з 1."""
+    ordered = sorted(lessons, key=_order)
     return {lesson.id: number for number, lesson in enumerate(ordered, start=1)}
 
 
+def _order(lesson: Lesson) -> tuple[int, int]:
+    return (lesson.semester, lesson.position)
+
+
 def _lesson_key(lesson: Lesson) -> tuple:
-    return (lesson.lesson_date, lesson.id, 0, 0)
+    return (lesson.semester, lesson.position, 0, 0)
 
 
 def _column_key(column: ExtraColumn, by_id: dict[int, Lesson]) -> tuple:
     """Ключ порядку: стовпчик стоїть одразу після уроку-якоря, а кілька стовпчиків після одного
-    уроку — у порядку створення. Без якоря (NULL) — на дату after_date ПЕРЕД усіма її уроками
-    (id уроків ≥ 1, тож 0 менший за будь-який)."""
+    уроку — у порядку створення. Без якоря (NULL) — на початок свого семестру (position уроків ≥ 1,
+    тож 0 менший за будь-який)."""
     anchor = by_id.get(column.after_lesson_id) if column.after_lesson_id is not None else None
     if anchor is not None:
-        return (anchor.lesson_date, anchor.id, 1, column.id)
-    return (column.after_date, 0, 1, column.id)
+        return (anchor.semester, anchor.position, 1, column.id)
+    return (column.semester, 0, 1, column.id)
 
 
 def _display_order(
@@ -653,7 +746,7 @@ def _check_grade(grade: int | None) -> None:
 def _attach(column: ExtraColumn, lesson: Lesson) -> None:
     """Прив'язує стовпчик до уроку-якоря: дата й семестр беруться з нього."""
     column.after_lesson_id = lesson.id
-    column.after_date = lesson.lesson_date
+    column.after_date = lesson.lesson_date  # може бути None (урок без дати)
     column.semester = lesson.semester
 
 
@@ -681,6 +774,65 @@ def _clean_homework(homework: str | None) -> str | None:
     return _clean(homework, MAX_HOMEWORK, "Домашнє завдання")
 
 
+def _clean_notes(notes: str | None) -> str | None:
+    return _clean(notes, MAX_NOTES, "Примітки")
+
+
+def _resolve_semester(
+    journal: Journal, lesson_date: date | None, semester: int | None, current: int | None = None
+) -> int:
+    """Семестр уроку: з датою — за датою (інший явний semester → помилка); без дати — явний semester
+    (чи поточний семестр уроку, якщо його редагують)."""
+    if lesson_date is not None:
+        found = _check_date(boundaries_of(journal), journal.school_class.school_year, lesson_date)
+        if semester is not None and semester != found:
+            raise JournalError("Семестр не збігається з датою уроку")
+        return found
+    if semester is None:
+        if current is not None:
+            return current
+        raise JournalError("Оберіть семестр")
+    if semester not in (1, 2):
+        raise JournalError("Семестр має бути 1 або 2")
+    return semester
+
+
+def _slot(
+    lessons: list[Lesson], semester: int, lesson_date: date | None, insert_after: int | None | _Auto
+) -> Lesson | None:
+    """Урок, після якого стане новий (None — на початок семестру). lessons — впорядковані (семестр, номер)."""
+    in_semester = [x for x in lessons if x.semester == semester]
+    if insert_after is AUTO:
+        if lesson_date is None:
+            return in_semester[-1] if in_semester else None
+        earlier = [x for x in in_semester if x.lesson_date is not None and x.lesson_date <= lesson_date]
+        return earlier[-1] if earlier else None
+    if insert_after is None:
+        return None
+    anchor = next((x for x in in_semester if x.id == insert_after), None)
+    if anchor is None:
+        raise JournalError("Урок для вставки не знайдено в цьому семестрі")
+    return anchor
+
+
+def _make_room(lessons: list[Lesson], semester: int, after: Lesson | None) -> int:
+    """Номер (position) для нового місця; за потреби зсуває наступні уроки на +1.
+    Унікальність (journal_id, position) перевіряється в кінці транзакції, тож порядок зсуву неважливий."""
+    if after is not None:
+        target = after.position + 1
+    else:
+        in_semester = [x for x in lessons if x.semester == semester]
+        if in_semester:
+            target = in_semester[0].position
+        else:
+            target = max((x.position for x in lessons if x.semester < semester), default=0) + 1
+    if any(x.position == target for x in lessons):
+        for x in lessons:
+            if x.position >= target:
+                x.position += 1
+    return target
+
+
 def _journal_info(j: Journal, lesson_count: int) -> JournalInfo:
     c = j.school_class
     return JournalInfo(
@@ -692,7 +844,7 @@ def _journal_info(j: Journal, lesson_count: int) -> JournalInfo:
 def _lesson_info(lesson: Lesson, entry_count: int, number: int) -> LessonInfo:
     return LessonInfo(
         lesson.id, lesson.lesson_date, lesson.semester, lesson.lesson_type.value, lesson.topic,
-        entry_count, lesson.homework, number,
+        entry_count, lesson.homework, number, lesson.notes,
     )
 
 

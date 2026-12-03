@@ -603,7 +603,7 @@ def test_delete_anchor_lesson_blocked_when_duplicate_has_grades(ctx, lessons_mad
 def test_changing_anchor_lesson_date_moves_column(ctx, lessons_made, session):
     l1, l2 = lessons_made(D[0]), lessons_made(D[2])
     t = ctx.column("thematic", l1)
-    ctx.svc.update_lesson(ctx.t.id, l1.id, D[3], "regular", None)
+    ctx.svc.update_lesson(ctx.t.id, l1.id, D[3], "regular", None, reposition=True)  # етап 10: сама дата урок не рухає
     grid = ctx.svc.get_grid(ctx.t.id, ctx.j.id, 1)
     assert [(c.kind, c.id) for c in grid.columns] == [
         ("lesson", l2.id), ("lesson", l1.id), ("thematic", t.id), ("semester", None)

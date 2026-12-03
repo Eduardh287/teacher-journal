@@ -14,9 +14,6 @@ from journal.services.journal_service import (
     _clean,
     _clean_homework,
     _clean_topic,
-    _column_key,
-    _lesson_key,
-    _numbers,
 )
 from journal.services.journal_types import (
     MAX_COMMENT,
@@ -40,6 +37,23 @@ from journal.services.journal_types import (
     semester_for_date,
 )
 from journal.services.semesters import DEFAULT_BOUNDARIES, SemesterBoundaries
+
+
+# Фейк лишається «за датою» (як до етапу 10): власні ключі порядку замість position сервісу.
+def _numbers(lessons) -> dict[int, int]:
+    ordered = sorted(lessons, key=lambda x: (x.lesson_date, x.id))
+    return {lesson.id: number for number, lesson in enumerate(ordered, start=1)}
+
+
+def _lesson_key(lesson) -> tuple:
+    return (lesson.lesson_date, lesson.id, 0, 0)
+
+
+def _column_key(column, by_id: dict) -> tuple:
+    anchor = by_id.get(column.after_lesson_id) if column.after_lesson_id is not None else None
+    if anchor is not None:
+        return (anchor.lesson_date, anchor.id, 1, column.id)
+    return (column.after_date, 0, 1, column.id)
 
 
 def _lesson_obj(row: dict) -> SimpleNamespace:
