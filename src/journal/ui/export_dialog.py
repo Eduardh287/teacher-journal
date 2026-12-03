@@ -10,7 +10,17 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QStandardPaths
-from PySide6.QtWidgets import QComboBox, QDateEdit, QDialog, QFileDialog, QHBoxLayout, QMessageBox, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QDateEdit,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QMessageBox,
+    QRadioButton,
+    QWidget,
+)
 
 from journal.services.export_service import (
     BAD_RANGE_TEXT,
@@ -30,6 +40,9 @@ from journal.ui.widgets import FormDialog, button, field, label
 
 EXPORT_DIR_KEY = "export_dir"
 CUSTOM_PERIOD = "Власний період"
+UNDATED_LABEL = "УРОКИ БЕЗ ДАТИ"
+UNDATED_SKIP = "пропускати"
+UNDATED_SHOW = "показувати з порожньою датою"
 GENERIC_EXPORT_ERROR = "Не вдалося створити файл. Спробуйте ще раз."
 ApiFactory = Callable[[], AbstractContextManager[JournalApi]]
 
@@ -58,6 +71,22 @@ class ExportDialog(FormDialog):
         dates.addWidget(field("З", self.from_edit))
         dates.addWidget(field("ПО", self.to_edit))
         body.addLayout(dates)
+
+        # Уроки без дати: показується завжди (просто й передбачувано); типово — пропускати.
+        self.skip_undated_radio = QRadioButton(UNDATED_SKIP)
+        self.show_undated_radio = QRadioButton(UNDATED_SHOW)
+        self.skip_undated_radio.setChecked(True)
+        self.undated_group = QButtonGroup(self)
+        self.undated_group.addButton(self.skip_undated_radio)
+        self.undated_group.addButton(self.show_undated_radio)
+        undated_row = QWidget()
+        undated_layout = QHBoxLayout(undated_row)
+        undated_layout.setContentsMargins(0, 0, 0, 0)
+        undated_layout.setSpacing(16)
+        undated_layout.addWidget(self.skip_undated_radio)
+        undated_layout.addWidget(self.show_undated_radio)
+        undated_layout.addStretch(1)
+        body.addWidget(field(UNDATED_LABEL, undated_row))
 
         body.addWidget(self.error_label)
 
@@ -105,6 +134,10 @@ class ExportDialog(FormDialog):
     def period(self) -> tuple[date, date]:
         return self.from_edit.date().toPython(), self.to_edit.date().toPython()
 
+    def include_undated(self) -> bool:
+        """True — уроки без дати потрапляють у файл (з порожньою датою)."""
+        return self.show_undated_radio.isChecked()
+
     def _on_submit(self) -> None:
         start, end = self.period()
         if start > end:
@@ -116,11 +149,13 @@ class ExportDialog(FormDialog):
 # ---------- діалоги, які підміняють тести ----------
 
 
-def ask_period(parent: QWidget | None, info: JournalInfo) -> tuple[date, date] | None:
+def ask_period(parent: QWidget | None, info: JournalInfo) -> tuple[date, date, bool] | None:
+    """(з, по, показувати уроки без дати) або None, якщо викладачка скасувала."""
     dialog = ExportDialog(info, parent)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
-    return dialog.period()
+    start, end = dialog.period()
+    return start, end, dialog.include_undated()
 
 
 def default_export_dir() -> str:
@@ -181,10 +216,10 @@ def export_journal(parent: QWidget | None, api_factory: ApiFactory, teacher_id: 
     period = ask_period(parent, info)
     if period is None:
         return None
-    start, end = period
+    start, end, include_undated = period
     try:
         with api_factory() as api:
-            table = build_export_table(api, teacher_id, info.id, start, end)
+            table = build_export_table(api, teacher_id, info.id, start, end, include_undated=include_undated)
     except (ExportError, JournalError) as error:
         show_notice(parent, str(error))
         return None
