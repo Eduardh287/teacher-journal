@@ -74,11 +74,12 @@ homework: str, notes: str, lesson_type: str, selected: bool, topic_truncated: bo
      semester, it is placed at the AUTO place of that semester (by date), not by its old position.
 
 ## C. UI — `src/journal/ui/plan_import_dialog.py` + entry points
-1. Entry: journal page menu «Ще» → «Імпорт планування…», and a second button «Імпорт планування…» in the
-   empty state of a journal without lessons. (Once-a-year action — not on the main toolbar.)
+1. Entry: a toolbar button «Імпорт планування…» on the journal page, right before «Експорт в Excel…»
+   (author, 03.12: «1б» — separate button on the main panel). Tooltip «Створити уроки з календарно-
+   тематичного планування (.docx)».
 2. File: `QFileDialog` filter «Документ Word (*.docx)». Parser errors → message box with the text.
 3. Preview dialog (large, resizable): a table «☑ | № | Семестр | Тема | Тип | Д/з | Примітки | Дата».
-   - checkbox per row; «Тема», «Д/з», «Примітки» editable in place; «Тип» a combo;
+   - checkbox per row; «Тема», «Д/з», «Примітки» editable in place (author «2а»); «Тип» a combo;
    - rows of locked semesters: disabled, unchecked, hint above the table
      «I семестр уже імпортовано — ці рядки пропущено»;
    - `topic_truncated` rows and parser warnings marked with the warning colour token + tooltip;
