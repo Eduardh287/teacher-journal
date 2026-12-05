@@ -4,6 +4,7 @@
 Кожен метод перевіряє, що журнал/урок належить викладачу teacher_id (через classes.teacher_id);
 чужий чи неіснуючий об'єкт дає JournalNotFound / LessonNotFound — наявність не розкривається.
 """
+import re
 from collections import Counter
 from collections.abc import Callable
 from typing import NamedTuple
@@ -48,9 +49,11 @@ from journal.services.journal_types import (
     LessonInfo,
     LessonNotFound,
     LessonTypeCode,
+    PlanImportItem,
     _Auto,
     semester_for_date,
 )
+from journal.services.lesson_order import make_room as _make_room, slot as _slot
 from journal.services.semesters import SemesterBoundaries, SemesterError
 from journal.services.settings_service import apply_boundaries
 from journal.services.ua_sort import class_name_key, ukrainian_sort_key
@@ -334,6 +337,84 @@ class JournalService:
                 f"з ранішою датою ({nxt[1].lesson_date:%d.%m})."
             )
         return " ".join(parts) or None
+
+    def plan_semesters_locked(self, teacher_id: int, journal_id: int) -> set[int]:
+        """Семестри, де вже є уроки з планування (повторний імпорт у них заборонено)."""
+        self._own_journal(teacher_id, journal_id)
+        return self.repo.plan_semesters(journal_id)
+
+    def import_plan(self, teacher_id: int, journal_id: int, rows: list[PlanImportItem]) -> dict[int, int]:
+        """Створює уроки з планування в одній транзакції: усе або нічого. Уроки стають у кінець свого
+        семестру в порядку файлу (не за датою) з from_plan=True. Дата — з тексту «дд.мм[.рр[рр]]» за
+        навчальним роком журналу; дата в канікулах, поза роком чи в іншому семестрі — JournalError з
+        назвою рядка (номер — PlanImportItem.row_number, інакше позиція в списку). Елемент без семестру
+        отримує його за датою (канікули чи дата поза роком — помилка). Семестр, де вже є уроки з
+        планування, імпортувати знову не можна (перевіряється й для семестру, визначеного за датою)."""
+        journal = self._own_journal(teacher_id, journal_id)
+        boundaries, year = boundaries_of(journal), journal.school_class.school_year
+        prepared: list[tuple[int, date | None, LessonType, str | None, str | None, str | None]] = []
+        for position, item in enumerate(rows, start=1):
+            number = item.row_number or position
+            try:
+                lesson_date = _plan_date(item.lesson_date_text, boundaries, year)
+                if item.semester is None:
+                    if lesson_date is None:
+                        raise JournalError("Семестр має бути 1 або 2")
+                    semester = _check_date(boundaries, year, lesson_date)
+                else:
+                    if item.semester not in (1, 2):
+                        raise JournalError("Семестр має бути 1 або 2")
+                    semester = item.semester
+                    if lesson_date is not None and _check_date(boundaries, year, lesson_date) != semester:
+                        raise JournalError("Дата належить іншому семестру")
+                prepared.append(
+                    (
+                        semester,
+                        lesson_date,
+                        _enum(LessonType, item.lesson_type, "Невідомий тип уроку"),
+                        _clean_topic(item.topic),
+                        _clean_homework(item.homework),
+                        _clean_notes(item.notes),
+                    )
+                )
+            except JournalError as error:
+                raise JournalError(f"Рядок {number} («{(item.topic or '')[:40]}»): {error}") from None
+        locked = self.repo.plan_semesters(journal_id) & {p[0] for p in prepared}
+        if locked:
+            roman = "I" if min(locked) == 1 else "II"
+            raise JournalError(
+                f"У {roman} семестрі вже є уроки з планування. Щоб імпортувати знову, видаліть їх."
+            )
+        lessons = self.repo.all_lessons(journal_id)
+        counts: dict[int, int] = {}
+        for semester in (1, 2):
+            batch = [p for p in prepared if p[0] == semester]
+            if not batch:
+                continue
+            in_semester = [x for x in lessons if x.semester == semester]
+            if in_semester:
+                start = max(x.position for x in in_semester) + 1
+            else:
+                start = max((x.position for x in lessons if x.semester < semester), default=0) + 1
+            for x in lessons:
+                if x.position >= start:
+                    x.position += len(batch)
+            for offset, (_semester, lesson_date, lesson_type, topic, homework, notes) in enumerate(batch):
+                lesson = Lesson(
+                    journal_id=journal_id,
+                    lesson_date=lesson_date,
+                    position=start + offset,
+                    semester=semester,
+                    lesson_type=lesson_type,
+                    topic=topic,
+                    homework=homework,
+                    notes=notes,
+                    from_plan=True,
+                )
+                self.repo.add(lesson)
+                lessons.append(lesson)
+            counts[semester] = len(batch)
+        return counts
 
     def next_undated_lesson(self, teacher_id: int, journal_id: int, semester: int) -> LessonInfo | None:
         """Перший (за порядком) урок семестру без дати."""
@@ -758,6 +839,30 @@ def _check_date(boundaries: SemesterBoundaries, year: str, lesson_date: date) ->
     return semester
 
 
+_PLAN_DATE = re.compile(r"^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2}|\d{4}))?\.?$")
+
+
+def _plan_date(text: str, boundaries: SemesterBoundaries, school_year: str) -> date | None:
+    """«дд.мм[.рр[рр]]» → дата; без року — рік цього місяця в навчальному році. Порожньо → None."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    match = _PLAN_DATE.match(text)
+    if match is None:
+        raise JournalError(f"Дату «{text}» не розпізнано")
+    day, month, year = int(match.group(1)), int(match.group(2)), match.group(3)
+    if not 1 <= month <= 12:
+        raise JournalError(f"Дату «{text}» не розпізнано")
+    if year is None:
+        number = boundaries.calendar_year(school_year, month)
+    else:
+        number = int(year) + (2000 if len(year) == 2 else 0)
+    try:
+        return date(number, month, day)
+    except ValueError:
+        raise JournalError(f"Дату «{text}» не розпізнано") from None
+
+
 def _clean(text: str | None, limit: int, label: str) -> str | None:
     """Обрізані пробіли; порожнє → None; понад limit символів → JournalError."""
     text = (text or "").strip()
@@ -795,42 +900,6 @@ def _resolve_semester(
     if semester not in (1, 2):
         raise JournalError("Семестр має бути 1 або 2")
     return semester
-
-
-def _slot(
-    lessons: list[Lesson], semester: int, lesson_date: date | None, insert_after: int | None | _Auto
-) -> Lesson | None:
-    """Урок, після якого стане новий (None — на початок семестру). lessons — впорядковані (семестр, номер)."""
-    in_semester = [x for x in lessons if x.semester == semester]
-    if insert_after is AUTO:
-        if lesson_date is None:
-            return in_semester[-1] if in_semester else None
-        earlier = [x for x in in_semester if x.lesson_date is not None and x.lesson_date <= lesson_date]
-        return earlier[-1] if earlier else None
-    if insert_after is None:
-        return None
-    anchor = next((x for x in in_semester if x.id == insert_after), None)
-    if anchor is None:
-        raise JournalError("Урок для вставки не знайдено в цьому семестрі")
-    return anchor
-
-
-def _make_room(lessons: list[Lesson], semester: int, after: Lesson | None) -> int:
-    """Номер (position) для нового місця; за потреби зсуває наступні уроки на +1.
-    Унікальність (journal_id, position) перевіряється в кінці транзакції, тож порядок зсуву неважливий."""
-    if after is not None:
-        target = after.position + 1
-    else:
-        in_semester = [x for x in lessons if x.semester == semester]
-        if in_semester:
-            target = in_semester[0].position
-        else:
-            target = max((x.position for x in lessons if x.semester < semester), default=0) + 1
-    if any(x.position == target for x in lessons):
-        for x in lessons:
-            if x.position >= target:
-                x.position += 1
-    return target
 
 
 def _journal_info(j: Journal, lesson_count: int) -> JournalInfo:

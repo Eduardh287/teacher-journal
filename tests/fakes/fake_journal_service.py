@@ -15,6 +15,7 @@ from journal.services.journal_service import (
     _clean_homework,
     _clean_notes,
     _clean_topic,
+    _plan_date,
 )
 from journal.services.journal_types import (
     AUTO,
@@ -35,6 +36,7 @@ from journal.services.journal_types import (
     LessonInfo,
     LessonNotFound,
     LessonTypeCode,
+    PlanImportItem,
     SemesterConflict,
     semester_for_date,
 )
@@ -80,6 +82,7 @@ class FakeJournalService:
         self.calls_detail: list[dict] = []  # повні аргументи create/update_lesson для перевірок UI
         self.fail_next: JournalError | None = None
         self._next_lesson_id = 1
+        self.plan_locked: set[int] = set()  # семестри, «уже імпортовані» (для тестів UI)
         # {"id", "kind", "date", "after": id уроку-якоря | None, "grades": {student_id: (grade|None, na)}}
         self.columns: list[dict] = []
         self._next_column_id = 1
@@ -458,6 +461,48 @@ class FakeJournalService:
                 f"з ранішою датою ({nxt[1]['date']:%d.%m})."
             )
         return " ".join(parts) or None
+
+    def plan_semesters_locked(self, teacher_id, journal_id) -> set[int]:
+        self._enter("plan_semesters_locked", journal_id)
+        return self.plan_locked | {x["semester"] for x in self.lessons if x.get("from_plan")}
+
+    def import_plan(self, teacher_id, journal_id, rows: list[PlanImportItem]) -> dict[int, int]:
+        """Як сервіс: перевіряє все до запису, уроки — в кінець семестру в порядку файлу, from_plan=True."""
+        self._enter("import_plan", journal_id, list(rows))
+        prepared = []
+        for position, item in enumerate(rows, start=1):
+            number = item.row_number or position
+            try:
+                day = _plan_date(item.lesson_date_text, self.journal.boundaries, self.journal.school_year)
+                if item.semester is None:
+                    if day is None:
+                        raise JournalError("Семестр має бути 1 або 2")
+                    semester = _check_date(self.journal.boundaries, self.journal.school_year, day)
+                else:
+                    if item.semester not in (1, 2):
+                        raise JournalError("Семестр має бути 1 або 2")
+                    semester = item.semester
+                    if day is not None and _check_date(self.journal.boundaries, self.journal.school_year, day) != semester:
+                        raise JournalError("Дата належить іншому семестру")
+                prepared.append((item, day, semester))
+            except JournalError as error:
+                raise JournalError(f"Рядок {number} («{(item.topic or '')[:40]}»): {error}") from None
+        locked = self.plan_semesters_locked(teacher_id, journal_id) & {p[2] for p in prepared}
+        if locked:
+            roman = "I" if min(locked) == 1 else "II"
+            raise JournalError(f"У {roman} семестрі вже є уроки з планування. Щоб імпортувати знову, видаліть їх.")
+        counts: dict[int, int] = {}
+        for item, day, semester in prepared:
+            tail = [x for x in self.lessons if x["semester"] == semester]
+            lesson_id = self.add_lesson(
+                day, item.lesson_type, _clean_topic(item.topic), semester=semester,
+                notes=_clean_notes(item.notes), insert_after=tail[-1]["id"] if tail else None,
+            )
+            row = self._lesson(lesson_id)
+            row["homework"] = _clean_homework(item.homework)
+            row["from_plan"] = True
+            counts[semester] = counts.get(semester, 0) + 1
+        return counts
 
     def next_undated_lesson(self, teacher_id, journal_id, semester) -> LessonInfo | None:
         self._enter("next_undated_lesson", journal_id, semester)

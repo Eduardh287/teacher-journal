@@ -41,9 +41,10 @@ from journal.services.journal_types import (
     JournalError,
     JournalInfo,
     LessonInfo,
+    PlanImportItem,
     semester_for_date,
 )
-from journal.ui import export_dialog, icons, theme
+from journal.ui import export_dialog, icons, plan_import_dialog, theme
 from journal.ui.journal_dialogs import DeleteJournalDialog, JournalSettingsDialog, LessonDialog, NewJournalDialog
 from journal.ui.journal_grid import JournalGridView, lesson_day_text
 from journal.ui.lesson_panel import LessonPanel
@@ -253,6 +254,10 @@ class JournalsPage(QWidget):
             lambda: self.new_lesson_btn.setIcon(icons.icon("plus", theme.color("accent_text"), size=16))
         )
         bar.addWidget(self.new_lesson_btn)
+        self.import_plan_btn = button("Імпорт планування…")
+        self.import_plan_btn.setToolTip("Створити уроки з календарно-тематичного планування (.docx)")
+        self.import_plan_btn.clicked.connect(self._on_import_plan)
+        bar.addWidget(self.import_plan_btn)
         self.export_btn = button("Експорт в Excel…")
         self.export_btn.setToolTip("Зберегти таблицю оцінок за обраний період у файл Excel")
         self.export_btn.clicked.connect(self._on_export)
@@ -686,6 +691,32 @@ class JournalsPage(QWidget):
         if self._grid is None:
             return
         export_dialog.export_journal(self, self._api_factory, self.teacher_id, self._grid.journal)
+
+    def _on_import_plan(self) -> None:
+        """«Імпорт планування…»: файл → перегляд рядків → створення уроків (усе або нічого)."""
+        if self._grid is None:
+            return
+        self.grid_view.flush_pending()
+        journal_id = self._grid.journal.id
+        path = plan_import_dialog.choose_plan_file(self)
+        if path is None:
+            return
+        plan = plan_import_dialog.load_plan(self, path)
+        if plan is None:
+            return
+        ok, locked = self._call(lambda api: api.plan_semesters_locked(self.teacher_id, journal_id), banner=True)
+        if not ok:
+            return
+
+        def importer(items: list[PlanImportItem]) -> dict[int, int]:
+            with self._api_factory() as api:  # JournalError виходить за межі with (відкат)
+                return api.import_plan(self.teacher_id, journal_id, items)
+
+        counts = plan_import_dialog.run_preview(self, plan, locked, importer)
+        if counts is None:
+            return
+        self.reload_grid()
+        self.show_banner(plan_import_dialog.created_text(sum(counts.values())))
 
     def _on_journal_settings(self) -> None:
         """«Налаштування журналу»: межі семестрів (змінюються лише для архівного класу)."""
