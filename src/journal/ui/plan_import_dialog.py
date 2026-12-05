@@ -178,7 +178,11 @@ class PlanImportDialog(QDialog):
         rows = self.plan.rows
         table = QTableWidget(len(rows), len(HEADERS))
         table.setHorizontalHeaderLabels(HEADERS)
-        table.verticalHeader().hide()
+        # підпис рядка = PlanRow.index: саме на нього посилаються «Рядок N» у помилках і попередженнях
+        # (колонка «№» показує номер із файлу, який часто порожній)
+        table.setVerticalHeaderLabels([str(row.index) for row in rows])
+        table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        table.verticalHeader().setMinimumWidth(36)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setItemDelegate(_LimitDelegate(table))
         table.setAlternatingRowColors(False)

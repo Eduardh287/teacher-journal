@@ -409,3 +409,14 @@ def test_page_service_error_propagates_to_dialog(page, fake, flow, monkeypatch):
     page.import_plan_btn.click()
     assert "вже є уроки з планування" in seen["error"]
     assert len(fake.lessons) == before and not page.banner.isVisible()
+
+
+def test_row_labels_show_plan_index_used_in_messages(make_dialog):
+    plan = make_plan(first=2, second=1)
+    plan.rows[0].number = None  # у файлі номера немає, а «Рядок N» у повідомленнях — це index
+    plan.rows[2].number = 99  # номер з файлу не збігається з index
+    dialog = make_dialog(plan)
+    table = dialog.table
+    assert table.verticalHeader().isVisible()
+    assert [table.verticalHeaderItem(i).text() for i in range(3)] == ["1", "2", "3"]
+    assert [row.index for row in plan.rows] == [1, 2, 3]

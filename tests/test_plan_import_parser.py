@@ -101,7 +101,11 @@ def test_columns_by_header_text_in_other_order(tmp_path):
     [("І семестр", 1), ("ІІ семестр", 2), ("I семестр", 1), ("II семестр", 2), ("1 семестр", 1), ("2 семестр", 2),
      ("  іі  Семестр ", 2),
      ("ІІ семестр (94 год)", 2), ("I семестр — 80 годин", 1), ("І семестр - 80 год", 1), ("ІІ семестр, 95 годин", 2),
-     ("IІ семестр", 2), ("Iі семестр", 2), ("іI семестр", 2), ("Іi СЕМЕСТР.", 2), ("1 семестр (80 год)", 1)],
+     ("IІ семестр", 2), ("Iі семестр", 2), ("іI семестр", 2), ("Іi СЕМЕСТР.", 2), ("1 семестр (80 год)", 1),
+     ("ІІ семестр:", 2), ("І семестр.", 1), ("ІІ семестр 94 год", 2), ("ІІ семестр: 94 год", 2),
+     ("ІІ семестр (94 год.)", 2), ("І семестр (16 тижнів)", 1), ("ІІ семестр - 34 год", 2),
+     ("І семестр — 80 год.", 1), ("ІІ семестр 95 годин:", 2), ("2 семестр (18 тижнів).", 2),
+     ("ІІ семестр (94 год)", 2), (" І семестр ", 1), ("І семестр – 80 годин", 1)],
 )
 def test_semester_separators(tmp_path, text, semester):
     plan = parse_plan(build(tmp_path, header_row(), separator(text), lesson_row("Тема")))
@@ -114,6 +118,17 @@ def test_semester_separators(tmp_path, text, semester):
      "Семестр", "ІІІ семестр"],
 )
 def test_long_sentence_about_semester_stays_a_lesson(tmp_path, topic):
+    plan = parse_plan(build(tmp_path, header_row(), lesson_row(topic)))
+    assert not plan.has_semesters and [r.topic for r in plan.rows] == [topic]
+
+
+@pytest.mark.parametrize(
+    "topic",
+    ["І семестр – Контрольна робота №3", "ІІ семестр - підсумки", "І семестр, повторення", "І семестр за рік",
+     "ІІ семестр (повторення)", "І семестр — 80", "І семестр (94 год", "ІІ семестр 94 год контрольна",
+     "І семестр: Контрольна робота", "ІІ семестр 3 урок"],
+)
+def test_semester_text_with_other_content_stays_a_lesson(tmp_path, topic):
     plan = parse_plan(build(tmp_path, header_row(), lesson_row(topic)))
     assert not plan.has_semesters and [r.topic for r in plan.rows] == [topic]
 
